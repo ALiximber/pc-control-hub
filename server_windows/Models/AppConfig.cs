@@ -1,0 +1,174 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace PcControlServer.Models;
+
+public sealed class AppConfig
+{
+    [JsonPropertyName("port")]
+    public int Port { get; set; } = 5050;
+
+    [JsonPropertyName("authToken")]
+    public string AuthToken { get; set; } = "pccontrol-s21-secret-2026";
+
+    [JsonPropertyName("uploadDirectory")]
+    public string UploadDirectory { get; set; } = string.Empty;
+
+    [JsonPropertyName("maxUploadBytes")]
+    public long MaxUploadBytes { get; set; } = 524_288_000L;
+
+    [JsonPropertyName("allowAllDrives")]
+    public bool AllowAllDrives { get; set; } = true;
+
+    [JsonPropertyName("allowedBrowseRoots")]
+    public List<string> AllowedBrowseRoots { get; set; } = [];
+}
+
+public sealed class ConfigProvider : IDisposable
+{
+    private readonly string _configPath;
+    private readonly object _lock = new();
+    private readonly FileSystemWatcher? _watcher;
+    private AppConfig _current;
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true
+    };
+
+    public ConfigProvider()
+    {
+        string baseDir = AppContext.BaseDirectory;
+        _configPath = Path.Combine(baseDir, "config.json");
+        _current = LoadOrCreate(_configPath);
+
+        try
+        {
+            _watcher = new FileSystemWatcher(baseDir, "config.json")
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
+                EnableRaisingEvents = true
+            };
+            _watcher.Changed += OnConfigFileChanged;
+            _watcher.Created += OnConfigFileChanged;
+        }
+        catch
+        {
+            _watcher = null;
+        }
+    }
+
+    public string ConfigFilePath => _configPath;
+
+    public AppConfig Current
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _current;
+            }
+        }
+    }
+
+    public string GetResolvedUploadDirectory()
+    {
+        AppConfig cfg = Current;
+        string dir = string.IsNullOrWhiteSpace(cfg.UploadDirectory)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "PCControlHub")
+            : Environment.ExpandEnvironmentVariables(cfg.UploadDirectory.Trim());
+
+        if (!Path.IsPathRooted(dir))
+        {
+            dir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, dir));
+        }
+
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private void OnConfigFileChanged(object sender, FileSystemEventArgs e)
+    {
+        try
+        {
+            Thread.Sleep(80);
+            if (!File.Exists(_configPath))
+            {
+                return;
+            }
+
+            string json = File.ReadAllText(_configPath);
+            AppConfig? parsed = JsonSerializer.Deserialize<AppConfig>(json, JsonOptions);
+            if (parsed is not null)
+            {
+                Sanitize(parsed);
+                lock (_lock)
+                {
+                    _current = parsed;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore transient file lock while user saves in editor
+        }
+    }
+
+    private static AppConfig LoadOrCreate(string path)
+    {
+        if (File.Exists(path))
+        {
+            try
+            {
+                string json = File.ReadAllText(path);
+                AppConfig? loaded = JsonSerializer.Deserialize<AppConfig>(json, JsonOptions);
+                if (loaded is not null)
+                {
+                    Sanitize(loaded);
+                    return loaded;
+                }
+            }
+            catch
+            {
+                // Fall back to default below if corrupted
+            }
+        }
+
+        var fallback = new AppConfig();
+        try
+        {
+            File.WriteAllText(path, JsonSerializer.Serialize(fallback, JsonOptions));
+        }
+        catch
+        {
+            // Ignore if directory is read-only
+        }
+        return fallback;
+    }
+
+    private static void Sanitize(AppConfig cfg)
+    {
+        if (cfg.Port is <= 0 or > 65535)
+        {
+            cfg.Port = 5050;
+        }
+
+        if (string.IsNullOrWhiteSpace(cfg.AuthToken))
+        {
+            cfg.AuthToken = "pccontrol-s21-secret-2026";
+        }
+
+        if (cfg.MaxUploadBytes <= 0)
+        {
+            cfg.MaxUploadBytes = 524_288_000L;
+        }
+
+        cfg.AllowedBrowseRoots ??= [];
+    }
+
+    public void Dispose()
+    {
+        _watcher?.Dispose();
+    }
+}

@@ -1,0 +1,56 @@
+[
+  {
+    "id": "calc",
+    "label": "Calculadora",
+    "icon": "calculate",
+    "colorHex": "#00E5FF",
+    "command": "open",
+    "arguments": "-a Calculator",
+    "workingDirectory": ""
+  },
+  {
+    "id": "notes",
+    "label": "Notas",
+    "icon": "description",
+    "colorHex": "#69F0AE",
+    "command": "open",
+    "arguments": "-a Notes",
+    "workingDirectory": ""
+  },
+  {
+    "id": "finder",
+    "label": "Finder",
+    "icon": "folder",
+    "colorHex": "#FFD740",
+    "command": "open",
+    "arguments": "-a Finder",
+    "workingDirectory": ""
+  },
+  {
+    "id": "activity",
+    "label": "Monitor Actividad",
+    "icon": "analytics",
+    "colorHex": "#FF6E40",
+    "command": "open",
+    "arguments": "-a \"Activity Monitor\"",
+    "workingDirectory": ""
+  },
+  {
+    "id": "snip",
+    "label": "Captura",
+    "icon": "screenshot",
+    "colorHex": "#B388FF",
+    "command": "screencapture",
+    "arguments": "-i -c",
+    "workingDirectory": ""
+  },
+  {
+    "id": "sh_test",
+    "label": "Test macOS",
+    "icon": "terminal",
+    "colorHex": "#40C4FF",
+    "command": "scripts/test-macro.sh",
+    "arguments": "",
+    "workingDirectory": ""
+  }
+]

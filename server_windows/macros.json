@@ -1,0 +1,56 @@
+[
+  {
+    "id": "calc",
+    "label": "Calculadora",
+    "icon": "calculate",
+    "colorHex": "#00E5FF",
+    "command": "calc.exe",
+    "arguments": "",
+    "workingDirectory": ""
+  },
+  {
+    "id": "notepad",
+    "label": "Bloc de notas",
+    "icon": "description",
+    "colorHex": "#69F0AE",
+    "command": "notepad.exe",
+    "arguments": "",
+    "workingDirectory": ""
+  },
+  {
+    "id": "explorer",
+    "label": "Explorador",
+    "icon": "folder",
+    "colorHex": "#FFD740",
+    "command": "explorer.exe",
+    "arguments": "",
+    "workingDirectory": ""
+  },
+  {
+    "id": "taskmgr",
+    "label": "Tareas",
+    "icon": "analytics",
+    "colorHex": "#FF6E40",
+    "command": "taskmgr.exe",
+    "arguments": "",
+    "workingDirectory": ""
+  },
+  {
+    "id": "snip",
+    "label": "Recorte",
+    "icon": "screenshot",
+    "colorHex": "#B388FF",
+    "command": "explorer.exe",
+    "arguments": "ms-screenclip:",
+    "workingDirectory": ""
+  },
+  {
+    "id": "ps_test",
+    "label": "Test PowerShell",
+    "icon": "terminal",
+    "colorHex": "#40C4FF",
+    "command": "scripts/test-macro.ps1",
+    "arguments": "",
+    "workingDirectory": ""
+  }
+]
