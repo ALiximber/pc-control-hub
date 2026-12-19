@@ -16,8 +16,8 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
@@ -50,11 +50,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.windows.model.ConnectionStatus
+import com.example.windows.ui.screens.AppsScreen
 import com.example.windows.ui.screens.ControlScreen
 import com.example.windows.ui.screens.FilesScreen
-import com.example.windows.ui.screens.MacrosScreen
 import com.example.windows.ui.screens.MediaScreen
 import com.example.windows.ui.screens.MonitorScreen
+import com.example.windows.ui.screens.PhoneWebcamScreen
 import com.example.windows.ui.screens.ScreenMirrorScreen
 import com.example.windows.ui.theme.AmberWarn
 import com.example.windows.ui.theme.CoralDanger
@@ -75,14 +76,15 @@ private data class BottomDestination(
 private val NavDestinations = listOf(
     BottomDestination("control", "Control", Icons.Default.TouchApp),
     BottomDestination("media", "Media", Icons.Default.Tune),
-    BottomDestination("macros", "Macros", Icons.Default.GridView),
+    BottomDestination("apps", "Apps", Icons.Default.Apps),
     BottomDestination("files", "Archivos", Icons.Default.FolderOpen),
     BottomDestination("monitor", "Monitor", Icons.Default.MonitorHeart)
 )
 
 @Composable
 fun PcControlApp(
-    vm: PcControlViewModel = viewModel()
+    vm: PcControlViewModel = viewModel(),
+    onRequireBiometricForAction: ((onAuthorized: () -> Unit) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val navController = rememberNavController()
@@ -92,11 +94,10 @@ fun PcControlApp(
     val connectionStatus by vm.connectionStatus.collectAsStateWithLifecycle()
     val statusDetail by vm.statusDetail.collectAsStateWithLifecycle()
     val connectedHostname by vm.connectedHostname.collectAsStateWithLifecycle()
+    val isPairing by vm.isPairing.collectAsStateWithLifecycle()
     val telemetry by vm.telemetry.collectAsStateWithLifecycle()
     val volumeState by vm.volumeState.collectAsStateWithLifecycle()
     val remoteClipboard by vm.remoteClipboard.collectAsStateWithLifecycle()
-    val macros by vm.macros.collectAsStateWithLifecycle()
-    val isLoadingMacros by vm.isLoadingMacros.collectAsStateWithLifecycle()
     val installedApps by vm.installedApps.collectAsStateWithLifecycle()
     val isLoadingApps by vm.isLoadingApps.collectAsStateWithLifecycle()
     val monitors by vm.monitors.collectAsStateWithLifecycle()
@@ -106,6 +107,11 @@ fun PcControlApp(
     val streamEncoderLabel by vm.streamEncoderLabel.collectAsStateWithLifecycle()
     val isScreenStreaming by vm.isScreenStreaming.collectAsStateWithLifecycle()
     val screenFps by vm.screenFps.collectAsStateWithLifecycle()
+    val isPcAudioStreaming by vm.isPcAudioStreaming.collectAsStateWithLifecycle()
+    val pcAudioStatus by vm.pcAudioStatus.collectAsStateWithLifecycle()
+    val isPhoneCameraStreaming by vm.isPhoneCameraStreaming.collectAsStateWithLifecycle()
+    val isPhoneMicStreaming by vm.isPhoneMicStreaming.collectAsStateWithLifecycle()
+    val phoneCameraMjpegUrl by vm.phoneCameraMjpegUrl.collectAsStateWithLifecycle()
     val uploadProgress by vm.uploadProgress.collectAsStateWithLifecycle()
     val uploadingFileName by vm.uploadingFileName.collectAsStateWithLifecycle()
     val browseRoots by vm.browseRoots.collectAsStateWithLifecycle()
@@ -121,14 +127,14 @@ fun PcControlApp(
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: "control"
-    val isFullScreenMirror = currentRoute == "screen_mirror"
+    val isImmersiveRoute = currentRoute == "screen_mirror" || currentRoute == "phone_webcam"
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = ObsidianBg,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
-            if (!isFullScreenMirror) {
+            if (!isImmersiveRoute) {
                 TopStatusHeader(
                     hostname = connectedHostname,
                     serverIp = settings.serverIp,
@@ -150,7 +156,7 @@ fun PcControlApp(
             }
         },
         bottomBar = {
-            if (!isFullScreenMirror) {
+            if (!isImmersiveRoute) {
                 NavigationBar(
                     containerColor = SlateSurface,
                     tonalElevation = 0.dp
@@ -198,7 +204,7 @@ fun PcControlApp(
         NavHost(
             navController = navController,
             startDestination = "control",
-            modifier = if (isFullScreenMirror) {
+            modifier = if (isImmersiveRoute) {
                 Modifier.fillMaxSize()
             } else {
                 Modifier
@@ -214,11 +220,31 @@ fun PcControlApp(
                             launchSingleTop = true
                         }
                     },
+                    onOpenPhoneWebcam = {
+                        navController.navigate("phone_webcam") {
+                            launchSingleTop = true
+                        }
+                    },
                     onMove = vm::onTrackpadMove,
                     onClick = vm::onMouseClick,
                     onScroll = vm::onTrackpadScroll,
                     onSendText = vm::sendText,
                     onSendKeyCombo = { keys -> vm.sendKeyCombo(*keys.toTypedArray()) }
+                )
+            }
+
+            composable("phone_webcam") {
+                PhoneWebcamScreen(
+                    isCameraStreaming = isPhoneCameraStreaming,
+                    isMicStreaming = isPhoneMicStreaming,
+                    mjpegUrl = phoneCameraMjpegUrl,
+                    onStartCameraStream = vm::startPhoneCameraStream,
+                    onSendCameraFrame = vm::sendPhoneCameraFrame,
+                    onStopCameraStream = vm::stopPhoneCameraStream,
+                    onStartMicStream = vm::startPhoneMicStream,
+                    onSendMicChunk = vm::sendPhoneMicChunk,
+                    onStopMicStream = vm::stopPhoneMicStream,
+                    onExit = { navController.popBackStack() }
                 )
             }
 
@@ -231,6 +257,8 @@ fun PcControlApp(
                     isStreaming = isScreenStreaming,
                     fps = screenFps,
                     monitors = monitors,
+                    isPcAudioStreaming = isPcAudioStreaming,
+                    onTogglePcAudio = vm::togglePcAudioStream,
                     onStartStream = vm::refreshMonitorsAndStartStream,
                     onAttachSurface = vm::attachScreenSurface,
                     onDetachSurface = vm::detachScreenSurface,
@@ -249,18 +277,28 @@ fun PcControlApp(
             composable("media") {
                 MediaScreen(
                     volumeState = volumeState,
+                    isPcAudioStreaming = isPcAudioStreaming,
+                    pcAudioStatus = pcAudioStatus,
+                    onTogglePcAudioStream = vm::togglePcAudioStream,
                     onVolumeChange = vm::setVolume,
                     onMediaAction = vm::sendMediaAction,
-                    onPowerAction = vm::executePowerAction
+                    onPowerAction = { action ->
+                        if (action != "lock" &&
+                            settings.biometricLockEnabled &&
+                            onRequireBiometricForAction != null
+                        ) {
+                            onRequireBiometricForAction {
+                                vm.executePowerAction(action)
+                            }
+                        } else {
+                            vm.executePowerAction(action)
+                        }
+                    }
                 )
             }
 
-            composable("macros") {
-                MacrosScreen(
-                    macros = macros,
-                    isLoadingMacros = isLoadingMacros,
-                    onReloadMacros = vm::reloadMacros,
-                    onRunMacro = vm::triggerMacro,
+            composable("apps") {
+                AppsScreen(
                     installedApps = installedApps,
                     isLoadingApps = isLoadingApps,
                     onEnsureAppsLoaded = vm::loadInstalledAppsIfNeeded,
@@ -279,6 +317,7 @@ fun PcControlApp(
                     onSendPhoneClipboard = { vm.sendPhoneClipboardToPc(context) },
                     onPullPcClipboard = { vm.pullPcClipboardToPhone(context) },
                     onSendCustomClipboard = vm::sendCustomClipboardTextToPc,
+                    onOpenUrlOnPc = vm::openUrlOnPc,
                     onSelectFileToUpload = { uri -> vm.uploadDocument(context, uri) },
                     browseRoots = browseRoots,
                     currentDirectory = currentDirectory,
@@ -302,11 +341,16 @@ fun PcControlApp(
                     connectionStatus = connectionStatus,
                     statusDetail = statusDetail,
                     connectedHostname = connectedHostname,
+                    isPairing = isPairing,
                     settings = settings,
+                    onQrCodeScanned = vm::handleScannedQrCode,
+                    onRequestManualApproval = vm::requestManualApproval,
                     onSaveAndConnect = vm::saveAndConnect,
                     onSelectProfile = vm::selectSavedProfile,
                     onDeleteProfile = vm::deleteSavedProfile,
                     onSensitivityChanged = vm::updateSensitivity,
+                    onBiometricToggle = vm::setBiometricLockEnabled,
+                    onHardwareVolumeToggle = vm::setHardwareVolumeControlEnabled,
                     onVerifyHealth = vm::verifyHealth
                 )
             }
@@ -332,8 +376,8 @@ private fun TopStatusHeader(
         ConnectionStatus.CONNECTED -> hostname.ifBlank { serverIp.ifBlank { "Conectado" } }
         ConnectionStatus.CONNECTING -> "Conectando..."
         ConnectionStatus.RECONNECTING -> "Reconectando..."
-        ConnectionStatus.AUTH_ERROR -> "Error 401"
-        ConnectionStatus.DISCONNECTED -> "Configurar IP"
+        ConnectionStatus.AUTH_ERROR -> "Escanear QR"
+        ConnectionStatus.DISCONNECTED -> "Escanear QR"
     }
 
     Row(

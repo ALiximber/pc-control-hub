@@ -13,7 +13,6 @@ public sealed class WebSocketDispatcher
     private readonly InputService _inputService;
     private readonly AudioService _audioService;
     private readonly PowerService _powerService;
-    private readonly MacroService _macroService;
     private readonly ClipboardService _clipboardService;
 
     public WebSocketDispatcher(
@@ -21,14 +20,12 @@ public sealed class WebSocketDispatcher
         InputService inputService,
         AudioService audioService,
         PowerService powerService,
-        MacroService macroService,
         ClipboardService clipboardService)
     {
         _wsManager = wsManager;
         _inputService = inputService;
         _audioService = audioService;
         _powerService = powerService;
-        _macroService = macroService;
         _clipboardService = clipboardService;
     }
 
@@ -90,6 +87,7 @@ public sealed class WebSocketDispatcher
         }
         finally
         {
+            _inputService.ReleaseAllHeldKeys();
             await _wsManager.UnregisterAsync(connectionId);
         }
     }
@@ -194,6 +192,21 @@ public sealed class WebSocketDispatcher
                         }
                         break;
 
+                    case "key_event":
+                        if (TryGetString(root, "key", out string singleKey))
+                        {
+                            string keyAct = TryGetString(root, "action", out string pKeyAct) ? pKeyAct : "press";
+                            if (!_inputService.SendKeyAction(singleKey, keyAct))
+                            {
+                                await SendErrorAsync(connectionId, "INVALID_PAYLOAD", $"Tecla o acción inválida: '{singleKey}' ({keyAct}).", ct);
+                            }
+                        }
+                        else
+                        {
+                            await SendErrorAsync(connectionId, "INVALID_PAYLOAD", "key_event requiere el campo 'key'.", ct);
+                        }
+                        break;
+
                     case "media_control":
                         if (TryGetString(root, "action", out string mediaAction))
                         {
@@ -231,18 +244,6 @@ public sealed class WebSocketDispatcher
                         else
                         {
                             await SendErrorAsync(connectionId, "INVALID_PAYLOAD", "power_action requiere el campo 'action'.", ct);
-                        }
-                        break;
-
-                    case "macro_run":
-                        if (TryGetString(root, "macroId", out string macroId))
-                        {
-                            MacroResultMessage macroResult = _macroService.ExecuteMacro(macroId);
-                            await _wsManager.SendToClientAsync(connectionId, macroResult, ct);
-                        }
-                        else
-                        {
-                            await SendErrorAsync(connectionId, "INVALID_PAYLOAD", "macro_run requiere el campo 'macroId'.", ct);
                         }
                         break;
 

@@ -1,5 +1,6 @@
 package com.example.windows.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,8 +27,11 @@ import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.KeyboardHide
 import androidx.compose.material.icons.filled.PanToolAlt
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
@@ -43,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +59,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.example.windows.ui.components.FullKeyboardPanel
+import com.example.windows.ui.theme.AmberWarn
 import com.example.windows.ui.theme.CyanAccent
 import com.example.windows.ui.theme.CyanDim
 import com.example.windows.ui.theme.SlateBorder
@@ -73,6 +80,8 @@ private val DefaultShortcuts = listOf(
     QuickShortcut("Win+D", listOf("WIN", "D")),
     QuickShortcut("Ctrl+C", listOf("CTRL", "C")),
     QuickShortcut("Ctrl+V", listOf("CTRL", "V")),
+    QuickShortcut("Ctrl+Z", listOf("CTRL", "Z")),
+    QuickShortcut("Ctrl+Shift+Esc", listOf("CTRL", "SHIFT", "ESC")),
     QuickShortcut("Enter", listOf("ENTER")),
     QuickShortcut("←", listOf("LEFT")),
     QuickShortcut("↑", listOf("UP")),
@@ -84,6 +93,7 @@ private val DefaultShortcuts = listOf(
 fun ControlScreen(
     sensitivity: Float,
     onOpenFullScreenMirror: () -> Unit,
+    onOpenPhoneWebcam: () -> Unit,
     onMove: (Float, Float) -> Unit,
     onClick: (button: String, action: String) -> Unit,
     onScroll: (Float, Float) -> Unit,
@@ -93,39 +103,74 @@ fun ControlScreen(
     val haptics = LocalHapticFeedback.current
     var textBuffer by remember { mutableStateOf("") }
     var isDraggingLocked by remember { mutableStateOf(false) }
+    var showFullPcKeyboard by rememberSaveable { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Acceso prominente a Pantalla Completa en Vivo con Navegación Touch Directa
-        Button(
-            onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                onOpenFullScreenMirror()
-            },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp),
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = CyanDim,
-                contentColor = CyanAccent
-            ),
-            border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.65f))
+        // Fila superior: Pantalla Completa (60 FPS Touch) + Modo Joystick / Control
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Fullscreen,
-                contentDescription = null,
-                modifier = Modifier.size(22.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = "Pantalla Completa (Modo Touch en Vivo)",
-                fontWeight = FontWeight.Bold
-            )
+            Button(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onOpenFullScreenMirror()
+                },
+                modifier = Modifier
+                    .weight(1.15f)
+                    .height(46.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = CyanDim,
+                    contentColor = CyanAccent
+                ),
+                border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.65f)),
+                contentPadding = PaddingValues(horizontal = 10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Fullscreen,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Pantalla Touch",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            Button(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onOpenPhoneWebcam()
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AmberWarn.copy(alpha = 0.16f),
+                    contentColor = AmberWarn
+                ),
+                border = BorderStroke(1.dp, AmberWarn.copy(alpha = 0.65f)),
+                contentPadding = PaddingValues(horizontal = 10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Videocam,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Webcam + Mic",
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
 
         // Superficie Trackpad multitáctil
@@ -203,35 +248,37 @@ fun ControlScreen(
             Column(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .padding(16.dp),
+                    .padding(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(
                     imageVector = Icons.Default.TouchApp,
                     contentDescription = null,
                     tint = CyanAccent.copy(alpha = 0.35f),
-                    modifier = Modifier.size(44.dp)
+                    modifier = Modifier.size(if (showFullPcKeyboard) 28.dp else 44.dp)
                 )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = if (isDraggingLocked) "MODO ARRASTRAR ACTIVO" else "TRACKPAD MULTITÁCTIL",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isDraggingLocked) CyanAccent else TextSecondary,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "1 dedo: mover / clic izq • 2 dedos: scroll / clic der (${String.format("%.1fx", sensitivity)})",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = TextSecondary.copy(alpha = 0.68f)
-                )
+                if (!showFullPcKeyboard) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (isDraggingLocked) "MODO ARRASTRAR ACTIVO" else "TRACKPAD MULTITÁCTIL",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isDraggingLocked) CyanAccent else TextSecondary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "1 dedo: mover / clic izq • 2 dedos: scroll / clic der (${String.format("%.1fx", sensitivity)})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary.copy(alpha = 0.68f)
+                    )
+                }
             }
         }
 
-        // Botones físicos dedicados Izq / Arrastrar / Der
+        // Botones físicos Izq / Arrastrar / Der + Toggle Teclado PC Completo
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             FilledTonalButton(
                 onClick = {
@@ -240,11 +287,12 @@ fun ControlScreen(
                 },
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp),
-                shape = RoundedCornerShape(14.dp),
+                    .height(44.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.filledTonalButtonColors(
                     containerColor = SlateSurfaceHigh
-                )
+                ),
+                contentPadding = PaddingValues(horizontal = 8.dp)
             ) {
                 Text("Clic Izq", fontWeight = FontWeight.SemiBold)
             }
@@ -255,18 +303,16 @@ fun ControlScreen(
                     isDraggingLocked = !isDraggingLocked
                     onClick("left", if (isDraggingLocked) "down" else "up")
                 },
-                modifier = Modifier.height(48.dp),
-                shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(
-                    1.dp,
-                    if (isDraggingLocked) CyanAccent else SlateBorder
-                )
+                modifier = Modifier.height(44.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, if (isDraggingLocked) CyanAccent else SlateBorder),
+                contentPadding = PaddingValues(horizontal = 10.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.PanToolAlt,
                     contentDescription = "Arrastrar",
                     tint = if (isDraggingLocked) CyanAccent else TextSecondary,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
@@ -282,99 +328,125 @@ fun ControlScreen(
                 },
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp),
-                shape = RoundedCornerShape(14.dp),
+                    .height(44.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.filledTonalButtonColors(
                     containerColor = SlateSurfaceHigh
-                )
+                ),
+                contentPadding = PaddingValues(horizontal = 8.dp)
             ) {
                 Text("Clic Der", fontWeight = FontWeight.SemiBold)
             }
+
+            OutlinedButton(
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    showFullPcKeyboard = !showFullPcKeyboard
+                },
+                modifier = Modifier.height(44.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, if (showFullPcKeyboard) CyanAccent else SlateBorder),
+                contentPadding = PaddingValues(horizontal = 10.dp)
+            ) {
+                Icon(
+                    imageVector = if (showFullPcKeyboard) Icons.Default.KeyboardHide else Icons.Default.Keyboard,
+                    contentDescription = "Teclado PC Completo",
+                    tint = if (showFullPcKeyboard) CyanAccent else TextSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
 
-        // Campo para enviar texto Unicode desde teclado Android
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = textBuffer,
-                onValueChange = { textBuffer = it },
-                modifier = Modifier.weight(1f),
-                singleLine = true,
-                placeholder = { Text("Escribir texto en el PC...") },
-                shape = RoundedCornerShape(14.dp),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(
-                    onSend = {
+        // Panel desplegable: Teclado PC Completo (F1-F12, Ctrl/Win/Alt/Shift adherentes, Símbolos, Flechas)
+        AnimatedVisibility(visible = showFullPcKeyboard) {
+            FullKeyboardPanel(onSendKeyCombo = onSendKeyCombo)
+        }
+
+        if (!showFullPcKeyboard) {
+            // Campo para enviar texto Unicode desde teclado Android (con voz/emojis/acentos)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = textBuffer,
+                    onValueChange = { textBuffer = it },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    placeholder = { Text("Escribir texto o tocar ⌨️ para Teclado PC...") },
+                    shape = RoundedCornerShape(14.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (textBuffer.isNotEmpty()) {
+                                onSendText(textBuffer)
+                                textBuffer = ""
+                            }
+                        }
+                    ),
+                    trailingIcon = {
+                        Row {
+                            IconButton(onClick = { onSendKeyCombo(listOf("BACKSPACE")) }) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Backspace,
+                                    contentDescription = "Borrar en PC",
+                                    tint = TextSecondary
+                                )
+                            }
+                            IconButton(onClick = { onSendKeyCombo(listOf("ENTER")) }) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardReturn,
+                                    contentDescription = "Enter en PC",
+                                    tint = TextSecondary
+                                )
+                            }
+                        }
+                    }
+                )
+
+                Button(
+                    onClick = {
                         if (textBuffer.isNotEmpty()) {
                             onSendText(textBuffer)
                             textBuffer = ""
                         }
-                    }
-                ),
-                trailingIcon = {
-                    Row {
-                        IconButton(onClick = { onSendKeyCombo(listOf("BACKSPACE")) }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Backspace,
-                                contentDescription = "Borrar en PC",
-                                tint = TextSecondary
-                            )
-                        }
-                        IconButton(onClick = { onSendKeyCombo(listOf("ENTER")) }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.KeyboardReturn,
-                                contentDescription = "Enter en PC",
-                                tint = TextSecondary
-                            )
-                        }
-                    }
+                    },
+                    enabled = textBuffer.isNotEmpty(),
+                    modifier = Modifier.height(54.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Enviar texto"
+                    )
                 }
-            )
-
-            Button(
-                onClick = {
-                    if (textBuffer.isNotEmpty()) {
-                        onSendText(textBuffer)
-                        textBuffer = ""
-                    }
-                },
-                enabled = textBuffer.isNotEmpty(),
-                modifier = Modifier.height(54.dp),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Send,
-                    contentDescription = "Enviar texto"
-                )
             }
-        }
 
-        // Fila de atajos rápidos
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(horizontal = 2.dp)
-        ) {
-            items(DefaultShortcuts) { shortcut ->
-                AssistChip(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSendKeyCombo(shortcut.keys)
-                    },
-                    label = {
-                        Text(
-                            text = shortcut.label,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    },
-                    colors = AssistChipDefaults.assistChipColors(
-                        containerColor = SlateSurfaceHigh
-                    ),
-                    border = BorderStroke(1.dp, SlateBorder)
-                )
+            // Fila de atajos rápidos
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 2.dp)
+            ) {
+                items(DefaultShortcuts) { shortcut ->
+                    AssistChip(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSendKeyCombo(shortcut.keys)
+                        },
+                        label = {
+                            Text(
+                                text = shortcut.label,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        },
+                        colors = AssistChipDefaults.assistChipColors(
+                            containerColor = SlateSurfaceHigh
+                        ),
+                        border = BorderStroke(1.dp, SlateBorder)
+                    )
+                }
             }
         }
     }

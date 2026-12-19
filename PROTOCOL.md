@@ -1,38 +1,34 @@
 # PC Control Hub — Contrato Formal de Comunicación (`PROTOCOL.md`)
 
-**Versión del Protocolo:** `1.2.0`  
-**Arquitectura:** Cliente-Servidor en Red de Área Local (Wi-Fi / LAN, sin intermediarios en la nube)  
-**Cliente:** Android Nativo (Samsung Galaxy S21 / S25+, Android 11+ / API 30+)  
-**Servidor:** Windows 10 Pro (.NET 8, DXGI + H.264 / GDI) y macOS (.NET 8, CoreGraphics + ImageIO)
+**Versión del Protocolo:** `2.1.0`  
+**Arquitectura:** Cliente-Servidor 100% en Red de Área Local (Wi-Fi / LAN, cero nube)  
+**Cliente:** Android Nativo (Samsung Galaxy S25+ / S21, Android 11+ / API 30+)  
+**Servidor:** Windows 10 Pro (.NET 8, DXGI + H.264 GPU + WASAPI + Webcam/Mic) y macOS (.NET 8, CoreGraphics + CoreAudio)
 
 ---
 
-## 1. Transporte, Red y Autenticación
+## 1. Seguridad, Transporte TLS, Emparejamiento QR y Aprobación de Dispositivos
 
-### 1.1 Dirección y Puertos
-- El servidor escucha en `http://0.0.0.0:<port>` (puerto por defecto: `5050`, configurable en `config.json`).
-- Tráfico en red privada LAN (`http://` para REST y `ws://` para WebSockets).
-- Endpoint base REST: `http://<IP_SERVIDOR>:<PUERTO>/api`
-- Endpoint WebSocket de control/telemetría: `ws://<IP_SERVIDOR>:<PUERTO>/ws`
-- Endpoint WebSocket binario de pantalla en vivo: `ws://<IP_SERVIDOR>:<PUERTO>/ws/screen`
+### 1.1 Transporte Cifrado (HTTPS / WSS) con Certificate Fingerprint Pinning
+- El servidor escucha en `0.0.0.0:<port>` (puerto por defecto: `5050`, configurable en `config.json`).
+- **TLS habilitado por defecto (`useTls: true`):**
+  - Al primer arranque, el servidor genera automáticamente un certificado X.509 autofirmado persistente (`server-cert.pfx`, ECDSA P-256, validez de 10 años, ignorado por Git) y calcula su huella digital **SHA-256** (`certFingerprint`, formato hexadecimal `AA:BB:CC:...` o continuo sin separadores).
+  - Endpoints REST: `https://<IP_SERVIDOR>:<PUERTO>/api/*` (o `http://` si `useTls: false`).
+  - WebSocket de control: `wss://<IP_SERVIDOR>:<PUERTO>/ws`
+  - WebSocket de video en vivo (PC -> Celular): `wss://<IP_SERVIDOR>:<PUERTO>/ws/screen`
+  - WebSocket de audio del PC en vivo (PC -> Celular): `wss://<IP_SERVIDOR>:<PUERTO>/ws/audio`
+  - WebSocket de cámara del celular (Celular -> PC): `wss://<IP_SERVIDOR>:<PUERTO>/ws/camera`
+  - WebSocket de micrófono del celular (Celular -> PC): `wss://<IP_SERVIDOR>:<PUERTO>/ws/mic`
+- **Verificación en Android (Pinning):** El cliente Android construye un `X509TrustManager` dedicado que valida criptográficamente que el `SHA-256` del certificado presentado por el servidor coincida exactamente con el `certFingerprint` fijado durante el escaneo del código QR (o mediante *Trust-On-First-Use* al aprobar el emparejamiento).
 
-### 1.2 Autenticación por Token Secreto (`Bearer`)
-- El servidor almacena un token secreto precompartido (`authToken`) en `config.json`.
-- **Peticiones HTTP REST (`/api/*`):** Deben incluir obligatoriamente el encabezado:
+### 1.2 Generación Aleatoria de Secretos y Dispositivos Confiables
+- El servidor **no utiliza tokens estáticos públicos**. Genera automáticamente un secreto maestro criptográfico aleatorio de 256 bits almacenado localmente en `server_secret.json` (excluido de Git) y emite tokens individuales por dispositivo aprobado en `trusted_devices.json` (excluido de Git).
+- **Autenticación Bearer:** Todas las rutas bajo `/api/*` (excepto `/api/pair/request`) y todos los WebSockets (`/ws`, `/ws/screen`, `/ws/audio`) requieren:
   ```http
-  Authorization: Bearer <TOKEN>
+  Authorization: Bearer <DEVICE_OR_MASTER_TOKEN>
   ```
-- **Conexiones WebSocket (`/ws` y `/ws/screen`):** Deben autenticarse durante el handshake HTTP inicial mediante:
-  1. Encabezado estándar (método principal):
-     ```http
-     Authorization: Bearer <TOKEN>
-     ```
-  2. Query parameter (fallback opcional):
-     ```text
-     ws://<IP_SERVIDOR>:<PUERTO>/ws?token=<TOKEN>
-     ws://<IP_SERVIDOR>:<PUERTO>/ws/screen?token=<TOKEN>&monitor=0&fps=20&quality=60&maxWidth=1280
-     ```
-- **Rechazo de tráfico no autorizado:** Si el token falta, está vacío o no coincide exactamente (comparación en tiempo constante) con el configurado en `config.json`, el servidor rechaza inmediatamente la solicitud HTTP o el handshake WebSocket con estado **`401 Unauthorized`** y cuerpo JSON:
+  *(Con fallback opcional `?token=<TOKEN>` únicamente durante el handshake de WebSockets).*
+- Tráfico sin token válido recibe inmediatamente **`401 Unauthorized`**:
   ```json
   {
     "error": "UNAUTHORIZED",
@@ -40,360 +36,205 @@
   }
   ```
 
+### 1.3 Formato del Código QR de Emparejamiento
+El servidor muestra un código QR (en la ventana de bandeja del sistema en Windows y en la Terminal en macOS) que codifica el siguiente objeto JSON compacto:
+```json
+{
+  "v": 2,
+  "name": "DESKTOP-DM0PJKR",
+  "ips": ["192.168.1.46"],
+  "port": 5050,
+  "tls": true,
+  "fp": "9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08",
+  "code": "k8P2mX9vQ4nR7wL1"
+}
+```
+
+### 1.4 Handshake de Emparejamiento y Aprobación en PC (`POST /api/pair/request`)
+Endpoint público utilizado por la app Android inmediatamente después de escanear el código QR (o al solicitar vinculación de un celular nuevo):
+- **Solicitud (`POST /api/pair/request`):**
+  ```json
+  {
+    "deviceId": "8f14e45f-ceea-467a-a124-99b23c10e8a1",
+    "deviceName": "Samsung Galaxy S25+",
+    "pairCode": "k8P2mX9vQ4nR7wL1"
+  }
+  ```
+- **Flujo de seguridad en el Servidor:**
+  1. Verifica que `pairCode` coincida con el código de emparejamiento activo del servidor.
+  2. Si `deviceId` no figura aún en `trusted_devices.json`, el servidor muestra un diálogo nativo en primer plano en la PC/Mac:
+     > *"¿Permitir que 'Samsung Galaxy S25+' controle este equipo?"* **[Permitir]** / **[Bloquear]**
+  3. Si el usuario aprueba en la PC, el servidor genera un `authToken` único de 256 bits para ese dispositivo, lo persiste en `trusted_devices.json` y responde `200 OK`:
+     ```json
+     {
+       "approved": true,
+       "hostname": "DESKTOP-DM0PJKR",
+       "authToken": "dG9rZW5fY3JpcHRvZ3JhZmljb191bmljb18yNTZiaXRz...",
+       "certFingerprint": "9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08",
+       "message": "Dispositivo vinculado correctamente."
+     }
+     ```
+  4. Si el usuario rechaza o el código es inválido, responde `403 Forbidden`:
+     ```json
+     {
+       "approved": false,
+       "hostname": "DESKTOP-DM0PJKR",
+       "authToken": "",
+       "certFingerprint": "",
+       "message": "Solicitud de vinculación rechazada en el equipo."
+     }
+     ```
+
 ---
 
 ## 2. Protocolo WebSocket de Control (`/ws`)
 
-- Todos los mensajes en `/ws` son tramas de texto (`WebSocketMessageType.Text`) codificadas en **UTF-8** con formato **JSON**.
-- Cada mensaje contiene obligatoriamente la propiedad discriminadora `"type"` (`string`, `snake_case`).
-- Al establecerse una conexión WebSocket autenticada en `/ws`, el servidor envía inmediatamente al cliente:
-  1. El estado actual de audio (`volume_state`).
-  2. El contenido de texto actual del portapapeles (`clipboard_update`).
-
----
+Todas las tramas en `/ws` son mensajes JSON UTF-8 (`WebSocketMessageType.Text`) con campo discriminador `"type"`.  
+Al conectarse, el servidor envía el estado inicial `volume_state` y `clipboard_update`.
 
 ### 2.1 Mensajes Cliente -> Servidor (`/ws`)
 
-#### 1. `mouse_move` — Movimiento relativo del cursor (Modo Trackpad)
-```json
-{
-  "type": "mouse_move",
-  "dx": 14.5,
-  "dy": -6.25
-}
-```
-
-#### 2. `mouse_click` — Clic y pulsación de botones del ratón
-```json
-{
-  "type": "mouse_click",
-  "button": "left",
-  "action": "click"
-}
-```
-- `button`: `"left"` | `"right"` | `"middle"`
-- `action`: `"click"` | `"down"` | `"up"`
-
-#### 3. `mouse_scroll` — Desplazamiento vertical y horizontal relativo
-```json
-{
-  "type": "mouse_scroll",
-  "dx": 0,
-  "dy": 120
-}
-```
-
-#### 4. `key_text` — Escritura directa de texto Unicode
-```json
-{
-  "type": "key_text",
-  "text": "Hola Windows 10 Pro!"
-}
-```
-
-#### 5. `key_combo` — Teclas especiales y combinaciones de atajos
-```json
-{
-  "type": "key_combo",
-  "keys": ["ALT", "TAB"]
-}
-```
-- **Modificadores:** `CTRL`, `LCTRL`, `RCTRL`, `ALT`, `LALT`, `RALT`, `SHIFT`, `LSHIFT`, `RSHIFT`, `WIN`, `LWIN`, `RWIN`
-- **Control y edición:** `ESC`, `TAB`, `ENTER`, `SPACE`, `BACKSPACE`, `DELETE`, `INSERT`, `CAPSLOCK`, `PRTSC`
-- **Navegación:** `UP`, `DOWN`, `LEFT`, `RIGHT`, `HOME`, `END`, `PGUP`, `PGDN`
-- **Función:** `F1` a `F12`
-- **Alfanuméricas:** `A`–`Z`, `0`–`9`
-
-#### 6. `media_control` — Controles multimedia y silencio
-```json
-{
-  "type": "media_control",
-  "action": "play_pause"
-}
-```
-- `action`: `"play_pause"` | `"next"` | `"prev"` | `"mute"`
-
-#### 7. `volume_set` — Ajuste de volumen maestro
-```json
-{
-  "type": "volume_set",
-  "level": 75
-}
-```
-
-#### 8. `power_action` — Gestión de sesión y energía
-```json
-{
-  "type": "power_action",
-  "action": "lock"
-}
-```
-- `action`: `"lock"` | `"sleep"` | `"restart"` | `"shutdown"`
-
-#### 9. `macro_run` — Ejecución segura de macro preconfigurada
-```json
-{
-  "type": "macro_run",
-  "macroId": "calc"
-}
-```
-
-#### 10. `clipboard_set` y `clipboard_get` — Portapapeles en tiempo real
-```json
-{ "type": "clipboard_set", "text": "Texto enviado desde Galaxy" }
-```
-```json
-{ "type": "clipboard_get" }
-```
-
-#### 11. `touch_tap` — Toque directo absoluto sobre monitor (Modo Pantalla Completa)
-Posiciona instantáneamente el cursor en las coordenadas normalizadas `(x, y)` del monitor indicado (`MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK`) y ejecuta clic simple o doble clic.
-```json
-{
-  "type": "touch_tap",
-  "x": 0.425,
-  "y": 0.618,
-  "monitorIndex": 0,
-  "button": "left",
-  "doubleTap": false
-}
-```
-| Campo | Tipo | Requerido | Descripción |
-| :--- | :--- | :---: | :--- |
-| `type` | `string` | Sí | `"touch_tap"` |
-| `x` | `number` | Sí | Coordenada horizontal normalizada en el monitor (`0.0` a `1.0`). |
-| `y` | `number` | Sí | Coordenada vertical normalizada en el monitor (`0.0` a `1.0`). |
-| `monitorIndex` | `integer` | No | Índice del monitor (`0` por defecto). |
-| `button` | `string` | No | `"left"` (default) o `"right"`. |
-| `doubleTap` | `boolean` | No | `true` para ejecutar doble clic en `(x, y)`. |
-
-#### 12. `touch_down`, `touch_move`, `touch_up` — Arrastre táctil absoluto continuo
-Permite arrastrar ventanas, seleccionar texto y mover barras de desplazamiento como una pantalla táctil directa.
-```json
-{
-  "type": "touch_down",
-  "x": 0.25,
-  "y": 0.15,
-  "monitorIndex": 0,
-  "button": "left"
-}
-```
-```json
-{
-  "type": "touch_move",
-  "x": 0.48,
-  "y": 0.30,
-  "monitorIndex": 0,
-  "button": "left"
-}
-```
-```json
-{
-  "type": "touch_up",
-  "x": 0.50,
-  "y": 0.31,
-  "monitorIndex": 0,
-  "button": "left"
-}
-```
-
-#### 13. `touch_scroll` — Scroll posicionado en coordenadas absolutas
-Posiciona el cursor en `(x, y)` del monitor seleccionado e inyecta desplazamiento vertical/horizontal.
-```json
-{
-  "type": "touch_scroll",
-  "x": 0.5,
-  "y": 0.5,
-  "monitorIndex": 0,
-  "dx": 0,
-  "dy": -120
-}
-```
-
----
+1. **`mouse_move`**: `{ "type": "mouse_move", "dx": 14.5, "dy": -6.25 }`
+2. **`mouse_click`**: `{ "type": "mouse_click", "button": "left"|"right"|"middle", "action": "click"|"down"|"up" }`
+3. **`mouse_scroll`**: `{ "type": "mouse_scroll", "dx": 0, "dy": 120 }`
+4. **`key_text`**: `{ "type": "key_text", "text": "Texto Unicode directo" }`
+5. **`key_combo`**: `{ "type": "key_combo", "keys": ["CTRL", "SHIFT", "ESC"] }`
+   - Teclas soportadas:
+     - Modificadores: `CTRL`, `LCTRL`, `RCTRL`, `ALT`, `LALT`, `RALT`, `SHIFT`, `LSHIFT`, `RSHIFT`, `WIN`, `LWIN`, `RWIN`, `CMD`
+     - Función: `F1`–`F12`
+     - Control/Edición: `ESC`, `TAB`, `CAPSLOCK`, `ENTER`, `SPACE`, `BACKSPACE`, `INSERT`, `DELETE`, `PRTSC`
+     - Navegación: `UP`, `DOWN`, `LEFT`, `RIGHT`, `HOME`, `END`, `PGUP`, `PGDN`
+     - Símbolos / OEM: `GRAVE`, `MINUS`, `EQUALS`, `LBRACKET`, `RBRACKET`, `BACKSLASH`, `SEMICOLON`, `QUOTE`, `COMMA`, `PERIOD`, `SLASH`
+     - Alfanuméricas: `A`–`Z`, `0`–`9`
+6. **`key_event`** *(Nuevo — Teclado PC Completo y teclas mantenidas)*:
+   Permite presionar, mantener o soltar cualquier tecla individual del teclado completo.
+   ```json
+   {
+     "type": "key_event",
+     "key": "LSHIFT",
+     "action": "down"
+   }
+   ```
+   - `action`: `"down"` | `"up"` | `"press"`
+7. **`media_control`**: `{ "type": "media_control", "action": "play_pause"|"next"|"prev"|"mute" }`
+8. **`volume_set`**: `{ "type": "volume_set", "level": 75 }`
+9. **`power_action`**: `{ "type": "power_action", "action": "lock"|"sleep"|"restart"|"shutdown" }`
+10. **`clipboard_set`** / **`clipboard_get`**: `{ "type": "clipboard_set", "text": "..." }` / `{ "type": "clipboard_get" }`
+11. **`touch_tap`**, **`touch_down`**, **`touch_move`**, **`touch_up`**, **`touch_scroll`**: Navegación táctil absoluta multimonitor (`x`, `y` en `0.0..1.0`, `monitorIndex`).
 
 ### 2.2 Mensajes Servidor -> Cliente (`/ws`)
-
-1. `telemetry`: `{ "type": "telemetry", "cpuPercent": 14.8, "ramUsedGb": 9.42, "ramTotalGb": 15.89, "ramPercent": 59.3, "netDownKbps": 512.4, "netUpKbps": 46.1 }`
-2. `volume_state`: `{ "type": "volume_state", "level": 75, "isMuted": false }`
-3. `clipboard_update`: `{ "type": "clipboard_update", "text": "Texto copiado en Windows 10" }`
-4. `macro_result`: `{ "type": "macro_result", "macroId": "calc", "success": true, "message": "Macro 'Calculadora' ejecutada correctamente." }`
-5. `error`: `{ "type": "error", "code": "INVALID_PAYLOAD", "message": "Detalle legible del error." }`
+1. **`telemetry`**: `{ "type": "telemetry", "cpuPercent": 14.8, "ramUsedGb": 9.42, "ramTotalGb": 15.89, "ramPercent": 59.3, "netDownKbps": 512.4, "netUpKbps": 46.1 }`
+2. **`volume_state`**: `{ "type": "volume_state", "level": 75, "isMuted": false }`
+3. **`clipboard_update`**: `{ "type": "clipboard_update", "text": "..." }`
+4. **`error`**: `{ "type": "error", "code": "INVALID_PAYLOAD", "message": "..." }`
 
 ---
 
 ## 3. Protocolo WebSocket Binario de Pantalla en Vivo (`/ws/screen`)
 
-### 3.1 Conexión y Parámetros de Query
 ```text
-ws://<IP_SERVIDOR>:<PUERTO>/ws/screen?codec=h264&monitor=0&fps=60&bitrateKbps=6000&quality=62&maxWidth=1920
+wss://<IP_SERVIDOR>:<PUERTO>/ws/screen?codec=h264&monitor=0&fps=60&bitrateKbps=6000&quality=62&maxWidth=1920
 ```
-- **Autenticación:** Header `Authorization: Bearer <TOKEN>` (o fallback `?token=<TOKEN>`).
-- **Parámetros opcionales:**
-  - `codec` (`string`, default `"h264"` en Windows, `"jpeg"` fallback): `"h264"` selecciona captura **DXGI Desktop Duplication + H.264 Low-Latency** acelerado por GPU; `"jpeg"` fuerza fotogramas MJPEG individuales.
-  - `monitor` (`int`, default `0`): Índice del monitor retornado por `GET /api/monitors`.
-  - `fps` (`int`, rango `1..60`, default `60` en H.264 / `20` en JPEG): Tasa objetivo de fotogramas por segundo.
-  - `bitrateKbps` (`int`, rango `800..20000`, default `6000`): Bitrate objetivo de video H.264 en kbps.
-  - `quality` (`int`, rango `20..90`, default `60`): Calidad de compresión cuando se usa `codec=jpeg`.
-  - `maxWidth` (`int`, rango `480..2560`, default `1920`): Ancho máximo en píxeles (redondeado a múltiplo par para YUV 4:2:0 en H.264).
+- Trama inicial JSON (`Text`): `{ "type": "stream_init", "codec": "h264", "width": 1920, "height": 1200, "fps": 60, "encoder": "Hardware H.264 (DXGI GPU)" }`.
+- Tramas `Binary`: Unidades H.264 Annex-B de baja latencia (0 B-frames) o imágenes JPEG completas.
+- Solicitud de keyframe Cliente -> Servidor (`Text`): `{"type": "request_idr"}`.
+- **0% CPU/GPU en reposo:** Solo captura mientras existe un cliente activo en `/ws/screen`.
 
-### 3.2 Negociación, Formato de Tramas y Solicitud de Keyframe
-1. **Mensaje inicial de sesión (`WebSocketMessageType.Text`, enviado por servidores v1.2+):**
+---
+
+## 4. Protocolo WebSocket Binario de Audio del PC en Vivo (`/ws/audio`)
+
+Transmite la salida de audio maestro del PC (`WASAPI LoopbackCapture` en Windows) hacia el celular con latencia ultrabaja.
+```text
+wss://<IP_SERVIDOR>:<PUERTO>/ws/audio
+```
+1. **Mensaje inicial de formato (`WebSocketMessageType.Text`):**
    ```json
    {
-     "type": "stream_init",
-     "codec": "h264",
-     "width": 1920,
-     "height": 1200,
-     "fps": 60,
-     "encoder": "Hardware H.264 (DXGI)"
+     "type": "audio_init",
+     "sampleRate": 48000,
+     "channels": 2,
+     "bitsPerSample": 16,
+     "encoding": "pcm_s16le",
+     "supported": true,
+     "message": "WASAPI Loopback activo"
    }
    ```
-   *(Retrocompatibilidad con `server_macos`: si el servidor omite `stream_init` y envía tramas binarias con cabecera JPEG `0xFF 0xD8`, el cliente Android conmuta automáticamente al decodificador JPEG).*
-2. **Tramas de video Servidor -> Cliente (`WebSocketMessageType.Binary`, `endOfMessage: true`):**
-   - En modo **`h264`**: Cada mensaje binario contiene un *Access Unit* H.264 en formato **Annex-B** (`0x00 0x00 0x00 0x01 ...`, perfil Baseline/Main sin B-frames para decodificación inmediata con `MediaCodec` `KEY_LOW_LATENCY`). El primer paquete tras `stream_init` incluye siempre `SPS + PPS + IDR`.
-   - En modo **`jpeg`**: Cada mensaje binario contiene una imagen JPEG completa.
-3. **Mensajes de control Cliente -> Servidor sobre `/ws/screen` (`WebSocketMessageType.Text`):**
-   - `{"type": "request_idr"}`: Solicita al codificador H.264 del servidor emitir un fotograma clave `SPS + PPS + IDR` inmediato (usado al recrear el `Surface` en Android o tras pérdida de red).
-4. **0% CPU/GPU en reposo:** El bucle DXGI y el codificador Media Foundation solo existen durante una sesión activa en `/ws/screen` y liberan todos los recursos COM/VRAM inmediatamente al desconectarse el cliente.
+   *(Si el sistema operativo no dispone de captura loopback activa, envía `"supported": false` con un `message` descriptivo y cierra limpiamente).*
+2. **Tramas de audio Servidor -> Cliente (`WebSocketMessageType.Binary`):**
+   - Bloques PCM estéreo de 16 bits Little-Endian (`pcm_s16le`) de ~20 ms enviados con descarte de *backpressure* si la red se congestiona para evitar acumulación de retraso.
+3. **0% CPU en reposo:** `WasapiLoopbackCapture` se inicia únicamente al conectarse un cliente a `/ws/audio` y se libera inmediatamente al desconectarse.
 
 ---
 
-## 4. Especificación de Endpoints HTTP REST (`/api/*`)
+## 5. Protocolo WebSocket de Cámara y Micrófono del Celular (`Celular -> PC`)
 
-Todos los endpoints bajo `/api/*` requieren `Authorization: Bearer <TOKEN>`.
+### 5.1 Cámara del Celular (`/ws/camera`)
+Permite utilizar la cámara trasera o frontal del teléfono como cámara en vivo de la PC Windows.
+```text
+wss://<IP_SERVIDOR>:<PUERTO>/ws/camera
+```
+1. **Mensaje inicial Cliente -> Servidor (`Text` JSON):**
+   ```json
+   {
+     "type": "camera_init",
+     "width": 1280,
+     "height": 720,
+     "fps": 30,
+     "facing": "back"
+   }
+   ```
+2. **Tramas de video Cliente -> Servidor (`Binary`):** Cada mensaje binario contiene un fotograma JPEG completo capturado desde CameraX.
+3. **Salida en Windows:**
+   - Ventana nativa de monitor de cámara en vivo (con espejo horizontal y captura de foto).
+   - Flujo local MJPEG en `http://127.0.0.1:<PUERTO+1>/camera.mjpg` (estrictamente en loopback local para OBS Studio / VLC / navegador).
 
-### 4.1 Salud, Macros, Portapapeles y Subida de Archivos
-- **`GET /api/health`** -> `{ "status": "ok", "hostname": "WIN10-PC", "version": "1.1.0", "uptimeSeconds": 1842 }`
-- **`GET /api/macros`** -> `[ { "id": "calc", "label": "Calculadora", "icon": "calculate", "colorHex": "#00E5FF" } ]`
+### 5.2 Micrófono del Celular (`/ws/mic`)
+Envía el micrófono del teléfono con cancelación de eco y supresión de ruido hacia Windows.
+```text
+wss://<IP_SERVIDOR>:<PUERTO>/ws/mic
+```
+1. **Mensaje inicial Cliente -> Servidor (`Text` JSON):**
+   ```json
+   {
+     "type": "mic_init",
+     "sampleRate": 48000,
+     "channels": 1,
+     "bitsPerSample": 16,
+     "encoding": "pcm_s16le"
+   }
+   ```
+2. **Tramas de audio Cliente -> Servidor (`Binary`):** Bloques PCM 16-bit Little-Endian de ~20 ms.
+3. **Enrutamiento en Windows:** Si existe un cable de audio virtual (`CABLE Input` / `VB-Audio Virtual Cable` / `VoiceMeeter`), el servidor lo selecciona automáticamente para que el micrófono del celular aparezca como micrófono real del sistema en Zoom, Meet, Discord y Teams; también permite elegir cualquier salida y activar/desactivar el monitor local.
+
+---
+
+## 6. Especificación de Endpoints HTTP REST (`/api/*`)
+
+Excepto `POST /api/pair/request`, todos requieren `Authorization: Bearer <TOKEN>`.
+
+### 5.1 Emparejamiento, Salud y Acciones Rápidas (Widget / Quick Settings)
+- **`POST /api/pair/request`** *(Público, protegido por `pairCode` + aprobación humana en PC)* -> Vincula un nuevo dispositivo y devuelve su token dedicado y huella TLS.
+- **`GET /api/health`** -> `{ "status": "ok", "hostname": "WIN10-PC", "version": "2.0.0", "uptimeSeconds": 1842 }`
+- **`POST /api/quick-action`** *(Para Widget de Inicio y Quick Settings Tiles de Android)*:
+  - Body: `{ "action": "lock" | "mute" | "play_pause" | "next" | "prev" | "vol_up" | "vol_down" }`
+  - Respuesta `200 OK`: `{ "success": true, "action": "mute", "volumeLevel": 65, "isMuted": true }`
+
+### 5.2 Compartir Enlaces, Portapapeles y Subida de Archivos
+- **`POST /api/open-url`** *(Abrir enlaces compartidos desde Chrome/YouTube/Apps en el navegador del PC)*:
+  - Body: `{ "url": "https://..." }` (valida estrictamente esquemas `http://` o `https://`).
+  - Respuesta `200 OK`: `{ "success": true, "message": "Enlace abierto en el PC." }`
 - **`GET /api/clipboard`** -> `{ "text": "..." }`
 - **`POST /api/clipboard`** -> Body `{ "text": "..." }` -> `{ "success": true, "text": "..." }`
-- **`POST /api/files/upload`** -> `multipart/form-data` (campo `file`) -> `{ "success": true, "fileName": "...", "sizeBytes": 12345, "savedPath": "..." }`
+- **`POST /api/files/upload`** -> `multipart/form-data` (campo `file`) en streaming hacia `Downloads/PCControlHub`.
 
----
+### 5.3 Catálogo de Aplicaciones Instaladas (`/api/apps`)
+- **`GET /api/apps?refresh=false`** -> `[ { "id": "...", "name": "...", "category": "...", "hasIcon": true } ]`
+- **`GET /api/apps/{id}/icon`** -> `image/png` (`64x64`).
+- **`POST /api/apps/launch`** -> Body `{ "appId": "..." }` -> `{ "success": true, "message": "..." }`
 
-### 4.2 Aplicaciones Instaladas en Windows (`/api/apps`)
-
-#### `GET /api/apps?refresh=false`
-Enumera aplicaciones Win32 (menú Inicio global y de usuario) y aplicaciones modernas UWP / Microsoft Store (`shell:AppsFolder`), filtrando desinstaladores/documentación y eliminando duplicados.
-- **Query opcional:** `refresh=true` fuerza el re-escaneo completo del sistema y actualiza la caché en memoria.
-- **Respuesta `200 OK`:**
-  ```json
-  [
-    {
-      "id": "a3f9c1048b2d7e11",
-      "name": "Google Chrome",
-      "category": "Aplicaciones",
-      "hasIcon": true
-    },
-    {
-      "id": "7d12e8804f9a33c2",
-      "name": "Calculadora",
-      "category": "Windows App",
-      "hasIcon": true
-    }
-  ]
-  ```
-
-#### `GET /api/apps/{id}/icon`
-Devuelve el ícono real extraído de la aplicación en formato PNG (`64x64`, `image/png`) con encabezado `Cache-Control: public, max-age=86400`.
-- **Respuestas:**
-  - `200 OK` (`Content-Type: image/png`): Bytes PNG del ícono.
-  - `404 Not Found`: Si el `id` no existe o la aplicación no posee ícono extraíble.
-
-#### `POST /api/apps/launch`
-Inicia de forma segura una aplicación previamente indexada por su `appId` (nunca acepta rutas ni comandos arbitrarios).
-- **Cuerpo (`application/json`):**
-  ```json
-  {
-    "appId": "a3f9c1048b2d7e11"
-  }
-  ```
-- **Respuesta `200 OK`:**
-  ```json
-  {
-    "success": true,
-    "message": "Aplicación 'Google Chrome' iniciada."
-  }
-  ```
-- **Respuesta `404 Not Found`:** `{ "success": false, "message": "Aplicación no encontrada en el catálogo." }`
-
----
-
-### 4.3 Monitores Conectados (`/api/monitors`)
-
-#### `GET /api/monitors`
-Lista todas las pantallas activas detectadas en Windows 10 Pro.
-- **Respuesta `200 OK`:**
-  ```json
-  [
-    {
-      "index": 0,
-      "name": "Pantalla 1 (Principal)",
-      "width": 1920,
-      "height": 1080,
-      "isPrimary": true
-    }
-  ]
-  ```
-
----
-
-### 4.4 Explorador y Descarga de Archivos del PC (`/api/files/*`)
-
-Controlado por `allowAllDrives` (default `true`) y `allowedBrowseRoots` (`string[]`) en `config.json`.
-
-#### `GET /api/files/roots`
-Devuelve las carpetas rápidas del perfil de usuario (`Escritorio`, `Descargas`, `Documentos`, `Imágenes`, `Videos`) y las unidades de disco listas (`C:\`, `D:\`, etc.).
-- **Respuesta `200 OK`:**
-  ```json
-  [
-    {
-      "name": "Escritorio",
-      "fullPath": "C:\\Users\\Usuario\\Desktop",
-      "kind": "folder",
-      "freeBytes": 0,
-      "totalBytes": 0
-    },
-    {
-      "name": "Disco local (C:)",
-      "fullPath": "C:\\",
-      "kind": "drive",
-      "freeBytes": 128450129920,
-      "totalBytes": 511302856704
-    }
-  ]
-  ```
-
-#### `GET /api/files/list?path=<rutaUrlEncoded>`
-Lista subcarpetas primero y archivos después, ordenados alfabéticamente.
-- **Respuesta `200 OK`:**
-  ```json
-  {
-    "currentPath": "C:\\Users\\Usuario\\Downloads",
-    "parentPath": "C:\\Users\\Usuario",
-    "entries": [
-      {
-        "name": "PCControlHub",
-        "fullPath": "C:\\Users\\Usuario\\Downloads\\PCControlHub",
-        "isDirectory": true,
-        "sizeBytes": 0,
-        "lastModifiedUtc": "2026-12-19T05:19:00Z",
-        "extension": ""
-      },
-      {
-        "name": "reporte.pdf",
-        "fullPath": "C:\\Users\\Usuario\\Downloads\\reporte.pdf",
-        "isDirectory": false,
-        "sizeBytes": 2458120,
-        "lastModifiedUtc": "2026-12-18T19:40:12Z",
-        "extension": ".pdf"
-      }
-    ]
-  }
-  ```
-- **Errores controlados:** `400 Bad Request` (ruta inválida), `403 Forbidden` (`ACCESS_DENIED` por permisos de Windows o fuera de `allowedBrowseRoots`), `404 Not Found` (directorio inexistente).
-
-#### `GET /api/files/download?path=<rutaUrlEncoded>`
-Transmite el archivo solicitado desde Windows hacia Android en **streaming directo** (`enableRangeProcessing: true`, `Content-Length`, `Content-Disposition: attachment`) sin cargarlo completo en RAM.
-- **Respuestas:** `200 OK` / `206 Partial Content` (stream binario), `403 Forbidden`, `404 Not Found`.
+### 5.4 Monitores y Explorador de Archivos del PC
+- **`GET /api/monitors`** -> Lista de pantallas conectadas.
+- **`GET /api/files/roots`** -> Carpetas rápidas del usuario y unidades de disco.
+- **`GET /api/files/list?path=<urlEncoded>`** -> Contenido del directorio.
+- **`GET /api/files/download?path=<urlEncoded>`** -> Descarga en streaming con soporte `Range`.

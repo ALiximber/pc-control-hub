@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LaptopWindows
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storage
@@ -108,6 +109,7 @@ fun FilesScreen(
     onSendPhoneClipboard: () -> Unit,
     onPullPcClipboard: () -> Unit,
     onSendCustomClipboard: (String) -> Unit,
+    onOpenUrlOnPc: (String) -> Unit,
     onSelectFileToUpload: (Uri) -> Unit,
     browseRoots: List<BrowseRootItem>,
     currentDirectory: DirectoryListingResponse?,
@@ -193,6 +195,7 @@ fun FilesScreen(
                 onSendPhoneClipboard = onSendPhoneClipboard,
                 onPullPcClipboard = onPullPcClipboard,
                 onSendCustomClipboard = onSendCustomClipboard,
+                onOpenUrlOnPc = onOpenUrlOnPc,
                 onSelectFileToUpload = onSelectFileToUpload
             )
         } else {
@@ -220,9 +223,11 @@ private fun UploadAndClipboardContent(
     onSendPhoneClipboard: () -> Unit,
     onPullPcClipboard: () -> Unit,
     onSendCustomClipboard: (String) -> Unit,
+    onOpenUrlOnPc: (String) -> Unit,
     onSelectFileToUpload: (Uri) -> Unit
 ) {
     var manualText by remember { mutableStateOf("") }
+    var urlInput by remember { mutableStateOf("") }
 
     val openDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -340,6 +345,81 @@ private fun UploadAndClipboardContent(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Copiar este texto en PC")
+                    }
+                }
+            }
+        }
+
+        // Tarjeta Nueva: Abrir Enlace en el Navegador del PC + Compartir desde cualquier App
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = SlateSurface),
+            border = BorderStroke(1.dp, CyanAccent.copy(alpha = 0.45f))
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Public,
+                        contentDescription = null,
+                        tint = CyanAccent
+                    )
+                    Text(
+                        text = "Abrir Enlace en PC y Compartir",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Text(
+                    text = "Tip: Desde Chrome, YouTube o tu Galería de fotos, toca 'Compartir -> PC Control Hub' para mandar archivos o abrir links directo en el PC.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TextSecondary
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        placeholder = { Text("https://youtube.com/...") },
+                        shape = RoundedCornerShape(14.dp)
+                    )
+
+                    Button(
+                        onClick = {
+                            val raw = urlInput.trim()
+                            if (raw.isNotEmpty()) {
+                                val normalized = if (raw.startsWith("http://", true) ||
+                                    raw.startsWith("https://", true)
+                                ) {
+                                    raw
+                                } else {
+                                    "https://$raw"
+                                }
+                                onOpenUrlOnPc(normalized)
+                                urlInput = ""
+                            }
+                        },
+                        enabled = urlInput.isNotBlank(),
+                        modifier = Modifier.height(54.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                            contentDescription = "Abrir en PC"
+                        )
                     }
                 }
             }

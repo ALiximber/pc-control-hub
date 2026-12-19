@@ -1,5 +1,6 @@
 package com.example.windows.model
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 enum class ConnectionStatus {
@@ -38,11 +39,27 @@ data class ScreenStreamInitDto(
     val encoder: String = ""
 )
 
+@Serializable
+data class AudioStreamInitDto(
+    val type: String = "audio_init",
+    val sampleRate: Int = 48000,
+    val channels: Int = 2,
+    val bitsPerSample: Int = 16,
+    val encoding: String = "pcm_s16le",
+    val supported: Boolean = true,
+    val message: String = ""
+)
+
 data class ConnectionSettings(
+    val deviceId: String = "",
     val serverIp: String = "",
     val serverPort: Int = 5050,
-    val authToken: String = "pccontrol-s21-secret-2026",
+    val authToken: String = "",
+    val useTls: Boolean = true,
+    val certFingerprint: String = "",
     val trackpadSensitivity: Float = 1.8f,
+    val biometricLockEnabled: Boolean = false,
+    val hardwareVolumeControlEnabled: Boolean = true,
     val savedProfiles: List<SavedComputerProfile> = emptyList()
 )
 
@@ -51,7 +68,62 @@ data class SavedComputerProfile(
     val name: String,
     val ip: String,
     val port: Int = 5050,
-    val token: String = "pccontrol-s21-secret-2026"
+    val token: String = "",
+    val useTls: Boolean = true,
+    val certFingerprint: String = ""
+)
+
+@Serializable
+data class QrPairingPayloadDto(
+    val v: Int = 2,
+    val name: String = "",
+    val ips: List<String> = emptyList(),
+    val port: Int = 5050,
+    val tls: Boolean = true,
+    @SerialName("fp")
+    val fingerprint: String = "",
+    val code: String = ""
+)
+
+@Serializable
+data class PairRequestDto(
+    val deviceId: String,
+    val deviceName: String,
+    val pairCode: String
+)
+
+@Serializable
+data class PairResponseDto(
+    val approved: Boolean = false,
+    val hostname: String = "",
+    val authToken: String = "",
+    val certFingerprint: String = "",
+    val message: String = ""
+)
+
+@Serializable
+data class QuickActionRequestDto(
+    val action: String
+)
+
+@Serializable
+data class QuickActionResponseDto(
+    val success: Boolean = false,
+    val action: String = "",
+    val volumeLevel: Int = 50,
+    val isMuted: Boolean = false,
+    val message: String = ""
+)
+
+@Serializable
+data class OpenUrlRequestDto(
+    val url: String
+)
+
+@Serializable
+data class OpenUrlResponseDto(
+    val success: Boolean = false,
+    val message: String = ""
 )
 
 @Serializable
@@ -88,6 +160,31 @@ data class KeyComboPayload(
 )
 
 @Serializable
+data class KeyEventPayload(
+    val type: String = "key_event",
+    val key: String,
+    val action: String = "press"
+)
+
+@Serializable
+data class CameraInitPayload(
+    val type: String = "camera_init",
+    val width: Int,
+    val height: Int,
+    val fps: Int = 30,
+    val facing: String = "back"
+)
+
+@Serializable
+data class MicInitPayload(
+    val type: String = "mic_init",
+    val sampleRate: Int = 48000,
+    val channels: Int = 1,
+    val bitsPerSample: Int = 16,
+    val encoding: String = "pcm_s16le"
+)
+
+@Serializable
 data class MediaControlPayload(
     val type: String = "media_control",
     val action: String
@@ -103,12 +200,6 @@ data class VolumeSetPayload(
 data class PowerActionPayload(
     val type: String = "power_action",
     val action: String
-)
-
-@Serializable
-data class MacroRunPayload(
-    val type: String = "macro_run",
-    val macroId: String
 )
 
 @Serializable
@@ -186,26 +277,12 @@ data class VolumeState(
 )
 
 @Serializable
-data class MacroItem(
-    val id: String,
-    val label: String,
-    val icon: String = "bolt",
-    val colorHex: String = "#00E5FF"
-)
-
-@Serializable
-data class MacroResultDto(
-    val macroId: String = "",
-    val success: Boolean = false,
-    val message: String = ""
-)
-
-@Serializable
 data class HealthResponseDto(
     val status: String = "",
     val hostname: String = "",
     val version: String = "",
-    val uptimeSeconds: Long = 0L
+    val uptimeSeconds: Long = 0L,
+    val tlsEnabled: Boolean = false
 )
 
 @Serializable

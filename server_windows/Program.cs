@@ -33,7 +33,13 @@ internal static class Program
         ApplicationConfiguration.Initialize();
 
         var configProvider = new ConfigProvider();
+        var pairingService = new PairingService(configProvider);
+        var tlsManager = new TlsCertificateManager(pairingService.PfxPassword);
+        pairingService.SetCertificateFingerprint(tlsManager.Sha256Fingerprint);
+
         int port = configProvider.Current.Port;
+        int localMjpegPort = port < 65535 ? port + 1 : 5051;
+        bool useTls = configProvider.Current.UseTls;
         long maxUploadBytes = configProvider.Current.MaxUploadBytes;
 
         WebApplicationBuilder builder = WebApplication.CreateBuilder(new WebApplicationOptions
@@ -47,16 +53,28 @@ internal static class Program
 
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
-            kestrel.ListenAnyIP(port);
+            kestrel.ListenAnyIP(port, listenOptions =>
+            {
+                if (useTls)
+                {
+                    listenOptions.UseHttps(tlsManager.Certificate);
+                }
+            });
+            // Localhost-only HTTP feed for OBS Studio / VLC MJPEG webcam ingestion
+            kestrel.ListenLocalhost(localMjpegPort);
             kestrel.Limits.MaxRequestBodySize = maxUploadBytes;
         });
 
         builder.Services.AddSingleton(configProvider);
+        builder.Services.AddSingleton(pairingService);
+        builder.Services.AddSingleton(tlsManager);
         builder.Services.AddSingleton<WebSocketConnectionManager>();
         builder.Services.AddSingleton<InputService>();
         builder.Services.AddSingleton<AudioService>();
+        builder.Services.AddSingleton<PcAudioStreamService>();
+        builder.Services.AddSingleton<PhoneCameraService>();
+        builder.Services.AddSingleton<PhoneMicService>();
         builder.Services.AddSingleton<PowerService>();
-        builder.Services.AddSingleton<MacroService>();
         builder.Services.AddSingleton<ClipboardService>();
         builder.Services.AddSingleton<InstalledAppsService>();
         builder.Services.AddSingleton<ScreenStreamService>();
@@ -72,6 +90,17 @@ internal static class Program
         });
 
         app.UseMiddleware<BearerAuthMiddleware>();
+
+        app.MapPost("/api/pair/request", async (
+            PairRequestDto payload,
+            HttpContext httpContext,
+            PairingService pairingSvc,
+            CancellationToken ct) =>
+        {
+            string remoteIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "desconocida";
+            var (statusCode, response) = await pairingSvc.HandlePairRequestAsync(payload ?? new PairRequestDto(), remoteIp, ct);
+            return Results.Json(response, statusCode: statusCode);
+        });
 
         app.Map("/ws", async (
             HttpContext context,
@@ -122,16 +151,179 @@ internal static class Program
             await screenService.StreamScreenAsync(ws, codec, monitor, fps, bitrateKbps, quality, maxWidth, lifetime.ApplicationStopping);
         });
 
+        app.Map("/ws/audio", async (
+            HttpContext context,
+            PcAudioStreamService audioStreamService,
+            IHostApplicationLifetime lifetime) =>
+        {
+            if (!context.WebSockets.IsWebSocketRequest)
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                await context.Response.WriteAsJsonAsync(new HttpErrorResponse
+                {
+                    Error = "WEBSOCKET_REQUIRED",
+                    Message = "Este endpoint requiere una conexión WebSocket binaria."
+                });
+                return;
+            }
+
+            using WebSocket ws = await context.WebSockets.AcceptWebSocketAsync();
+            await audioStreamService.StreamSystemAudioAsync(ws, lifetime.ApplicationStopping);
+        });
+
+        app.Map("/ws/camera", async (
+            HttpContext context,
+            PhoneCameraService cameraService,
+            IHostApplicationLifetime lifetime) =>
+        {
+            if (!context.WebSockets.IsWebSocketRequest)
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+
+            using WebSocket ws = await context.WebSockets.AcceptWebSocketAsync();
+            await cameraService.HandleCameraUploadAsync(ws, localMjpegPort, lifetime.ApplicationStopping);
+        });
+
+        app.Map("/ws/mic", async (
+            HttpContext context,
+            PhoneMicService micService,
+            IHostApplicationLifetime lifetime) =>
+        {
+            if (!context.WebSockets.IsWebSocketRequest)
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return;
+            }
+
+            using WebSocket ws = await context.WebSockets.AcceptWebSocketAsync();
+            await micService.HandleMicUploadAsync(ws, lifetime.ApplicationStopping);
+        });
+
+        app.MapGet("/camera.mjpg", async (
+            HttpContext context,
+            PhoneCameraService cameraService,
+            CancellationToken ct) =>
+        {
+            await cameraService.WriteMjpegStreamAsync(context, ct);
+        });
+
         app.MapGet("/api/health", () => Results.Ok(new HealthResponse
         {
             Status = "ok",
             Hostname = Environment.MachineName,
-            Version = "1.2.0",
-            UptimeSeconds = (long)UptimeWatch.Elapsed.TotalSeconds
+            Version = "2.1.0",
+            UptimeSeconds = (long)UptimeWatch.Elapsed.TotalSeconds,
+            TlsEnabled = useTls
         }));
 
-        app.MapGet("/api/macros", (MacroService macroService) =>
-            Results.Ok(macroService.GetPublicMacros()));
+        app.MapPost("/api/quick-action", async (
+            QuickActionRequest payload,
+            AudioService audioService,
+            PowerService powerService,
+            WebSocketConnectionManager wsManager,
+            CancellationToken ct) =>
+        {
+            string act = (payload?.Action ?? string.Empty).Trim().ToLowerInvariant();
+            switch (act)
+            {
+                case "lock":
+                    bool locked = powerService.ExecutePowerAction("lock", out string err);
+                    VolumeStateMessage lockVol = audioService.GetVolumeState();
+                    return locked
+                        ? Results.Ok(new QuickActionResponse
+                        {
+                            Success = true,
+                            Action = act,
+                            VolumeLevel = lockVol.Level,
+                            IsMuted = lockVol.IsMuted,
+                            Message = "Equipo bloqueado."
+                        })
+                        : Results.BadRequest(new QuickActionResponse
+                        {
+                            Success = false,
+                            Action = act,
+                            Message = err
+                        });
+
+                case "mute":
+                case "play_pause":
+                case "next":
+                case "prev":
+                    bool mediaOk = audioService.HandleMediaAction(act);
+                    VolumeStateMessage mVol = audioService.GetVolumeState();
+                    await wsManager.BroadcastAsync(mVol, ct);
+                    return Results.Ok(new QuickActionResponse
+                    {
+                        Success = mediaOk,
+                        Action = act,
+                        VolumeLevel = mVol.Level,
+                        IsMuted = mVol.IsMuted,
+                        Message = $"Acción '{act}' ejecutada."
+                    });
+
+                case "vol_up":
+                case "vol_down":
+                    VolumeStateMessage cur = audioService.GetVolumeState();
+                    int delta = act == "vol_up" ? 5 : -5;
+                    VolumeStateMessage updated = audioService.SetMasterVolume(Math.Clamp(cur.Level + delta, 0, 100));
+                    await wsManager.BroadcastAsync(updated, ct);
+                    return Results.Ok(new QuickActionResponse
+                    {
+                        Success = true,
+                        Action = act,
+                        VolumeLevel = updated.Level,
+                        IsMuted = updated.IsMuted,
+                        Message = $"Volumen: {updated.Level}%"
+                    });
+
+                default:
+                    return Results.BadRequest(new QuickActionResponse
+                    {
+                        Success = false,
+                        Action = act,
+                        Message = $"Acción rápida no soportada: '{act}'."
+                    });
+            }
+        });
+
+        app.MapPost("/api/open-url", (OpenUrlRequest payload) =>
+        {
+            string rawUrl = (payload?.Url ?? string.Empty).Trim();
+            if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out Uri? uri) ||
+                (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+            {
+                return Results.BadRequest(new OpenUrlResponse
+                {
+                    Success = false,
+                    Message = "Solo se permiten enlaces válidos http:// o https://."
+                });
+            }
+
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = uri.AbsoluteUri,
+                    UseShellExecute = true
+                });
+
+                return Results.Ok(new OpenUrlResponse
+                {
+                    Success = true,
+                    Message = $"Abierto en el navegador del PC: {uri.Host}"
+                });
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new OpenUrlResponse
+                {
+                    Success = false,
+                    Message = $"No se pudo abrir el navegador: {ex.Message}"
+                }, statusCode: StatusCodes.Status500InternalServerError);
+            }
+        });
 
         app.MapGet("/api/monitors", (ScreenStreamService screenService) =>
             Results.Ok(screenService.GetMonitors()));
@@ -207,7 +399,7 @@ internal static class Program
         _ = app.Services.GetRequiredService<AudioService>();
         clipboardSvc.AttachStaThread();
 
-        // Pre-warm installed apps index in background so the first request from Android is instant
+        // Pre-warm installed apps index in background
         var appsSvc = app.Services.GetRequiredService<InstalledAppsService>();
         _ = Task.Run(() => appsSvc.GetAppsAsync(forceRefresh: false));
 
@@ -223,14 +415,24 @@ internal static class Program
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error);
             clipboardSvc.Dispose();
+            tlsManager.Dispose();
             configProvider.Dispose();
             return;
         }
 
-        var macroSvc = app.Services.GetRequiredService<MacroService>();
         var wsManager = app.Services.GetRequiredService<WebSocketConnectionManager>();
+        var cameraSvc = app.Services.GetRequiredService<PhoneCameraService>();
+        var micSvc = app.Services.GetRequiredService<PhoneMicService>();
 
-        using var trayContext = new TrayApplicationContext(app, configProvider, macroSvc, wsManager);
+        using var trayContext = new TrayApplicationContext(
+            app,
+            configProvider,
+            pairingService,
+            tlsManager,
+            cameraSvc,
+            micSvc,
+            localMjpegPort,
+            wsManager);
         System.Windows.Forms.Application.Run(trayContext);
     }
 

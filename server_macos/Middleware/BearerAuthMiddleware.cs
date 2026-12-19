@@ -1,23 +1,29 @@
-using System.Security.Cryptography;
-using System.Text;
 using MacControlServer.Models;
+using MacControlServer.Services;
 
 namespace MacControlServer.Middleware;
 
 public sealed class BearerAuthMiddleware
 {
     private readonly RequestDelegate _next;
-    private readonly ConfigProvider _configProvider;
+    private readonly MacPairingService _pairingService;
 
-    public BearerAuthMiddleware(RequestDelegate next, ConfigProvider configProvider)
+    public BearerAuthMiddleware(RequestDelegate next, MacPairingService pairingService)
     {
         _next = next;
-        _configProvider = configProvider;
+        _pairingService = pairingService;
     }
 
     public async Task InvokeAsync(HttpContext context)
     {
         PathString path = context.Request.Path;
+
+        if (path.Equals("/api/pair/request", StringComparison.OrdinalIgnoreCase))
+        {
+            await _next(context);
+            return;
+        }
+
         bool requiresAuth = path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase)
                          || path.StartsWithSegments("/ws", StringComparison.OrdinalIgnoreCase);
 
@@ -27,10 +33,8 @@ public sealed class BearerAuthMiddleware
             return;
         }
 
-        string expectedToken = _configProvider.Current.AuthToken;
         string? candidateToken = ExtractToken(context);
-
-        if (string.IsNullOrEmpty(candidateToken) || !TokensEqual(candidateToken, expectedToken))
+        if (!_pairingService.IsTokenAuthorized(candidateToken))
         {
             context.Response.StatusCode = StatusCodes.Status401Unauthorized;
             context.Response.ContentType = "application/json; charset=utf-8";
@@ -72,12 +76,5 @@ public sealed class BearerAuthMiddleware
         }
 
         return null;
-    }
-
-    private static bool TokensEqual(string candidate, string expected)
-    {
-        byte[] a = Encoding.UTF8.GetBytes(candidate);
-        byte[] b = Encoding.UTF8.GetBytes(expected);
-        return CryptographicOperations.FixedTimeEquals(a, b);
     }
 }

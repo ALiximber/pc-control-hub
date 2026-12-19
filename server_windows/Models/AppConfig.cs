@@ -8,8 +8,14 @@ public sealed class AppConfig
     [JsonPropertyName("port")]
     public int Port { get; set; } = 5050;
 
+    [JsonPropertyName("useTls")]
+    public bool UseTls { get; set; } = true;
+
+    [JsonPropertyName("requireDeviceApproval")]
+    public bool RequireDeviceApproval { get; set; } = true;
+
     [JsonPropertyName("authToken")]
-    public string AuthToken { get; set; } = "pccontrol-s21-secret-2026";
+    public string AuthToken { get; set; } = string.Empty;
 
     [JsonPropertyName("uploadDirectory")]
     public string UploadDirectory { get; set; } = string.Empty;
@@ -26,6 +32,8 @@ public sealed class AppConfig
 
 public sealed class ConfigProvider : IDisposable
 {
+    private const string LegacyInsecureToken = "pccontrol-s21-secret-2026";
+
     private readonly string _configPath;
     private readonly object _lock = new();
     private readonly FileSystemWatcher? _watcher;
@@ -154,9 +162,9 @@ public sealed class ConfigProvider : IDisposable
             cfg.Port = 5050;
         }
 
-        if (string.IsNullOrWhiteSpace(cfg.AuthToken))
+        if (string.Equals(cfg.AuthToken?.Trim(), LegacyInsecureToken, StringComparison.Ordinal))
         {
-            cfg.AuthToken = "pccontrol-s21-secret-2026";
+            cfg.AuthToken = string.Empty;
         }
 
         if (cfg.MaxUploadBytes <= 0)

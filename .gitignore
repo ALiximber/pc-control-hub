@@ -7,6 +7,11 @@ server_macos/publish_osx-arm64/
 server_macos/*.zip
 *.user
 
+# Local cryptographic secrets, TLS certificates & paired devices (NEVER commit)
+**/server-cert.pfx
+**/server_secret.json
+**/trusted_devices.json
+
 # Android Gradle & IDE caches
 app_android/.gradle/
 app_android/.idea/

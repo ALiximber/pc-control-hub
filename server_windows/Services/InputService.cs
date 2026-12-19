@@ -82,6 +82,9 @@ public sealed class InputService
     private double _remScrollX;
     private double _remScrollY;
 
+    private readonly object _heldKeysLock = new();
+    private readonly HashSet<(ushort Vk, bool Extended)> _heldKeys = [];
+
     private static readonly Dictionary<string, (ushort Vk, bool Extended)> KeyMap = new(StringComparer.OrdinalIgnoreCase)
     {
         ["CTRL"] = (0xA2, false),
@@ -94,6 +97,7 @@ public sealed class InputService
         ["LSHIFT"] = (0xA0, false),
         ["RSHIFT"] = (0xA1, false),
         ["WIN"] = (0x5B, true),
+        ["CMD"] = (0x5B, true),
         ["LWIN"] = (0x5B, true),
         ["RWIN"] = (0x5C, true),
 
@@ -106,8 +110,11 @@ public sealed class InputService
         ["BACKSPACE"] = (0x08, false),
         ["CAPSLOCK"] = (0x14, false),
         ["PRTSC"] = (0x2C, true),
+        ["APPS"] = (0x5D, true),
+        ["MENU"] = (0x5D, true),
 
         ["INSERT"] = (0x2D, true),
+        ["INS"] = (0x2D, true),
         ["DELETE"] = (0x2E, true),
         ["DEL"] = (0x2E, true),
         ["HOME"] = (0x24, true),
@@ -133,7 +140,31 @@ public sealed class InputService
         ["F9"] = (0x78, false),
         ["F10"] = (0x79, false),
         ["F11"] = (0x7A, false),
-        ["F12"] = (0x7B, false)
+        ["F12"] = (0x7B, false),
+
+        // Full PC Keyboard OEM / Symbol keys (US standard virtual key codes)
+        ["SEMICOLON"] = (0xBA, false),
+        [";"] = (0xBA, false),
+        ["EQUALS"] = (0xBB, false),
+        ["="] = (0xBB, false),
+        ["COMMA"] = (0xBC, false),
+        [","] = (0xBC, false),
+        ["MINUS"] = (0xBD, false),
+        ["-"] = (0xBD, false),
+        ["PERIOD"] = (0xBE, false),
+        ["."] = (0xBE, false),
+        ["SLASH"] = (0xBF, false),
+        ["/"] = (0xBF, false),
+        ["GRAVE"] = (0xC0, false),
+        ["`"] = (0xC0, false),
+        ["LBRACKET"] = (0xDB, false),
+        ["["] = (0xDB, false),
+        ["BACKSLASH"] = (0xDC, false),
+        ["\\"] = (0xDC, false),
+        ["RBRACKET"] = (0xDD, false),
+        ["]"] = (0xDD, false),
+        ["QUOTE"] = (0xDE, false),
+        ["'"] = (0xDE, false)
     };
 
     public void MoveMouseRelative(double dx, double dy)
@@ -331,6 +362,68 @@ public sealed class InputService
             INPUT[] arr = inputs.ToArray();
             _ = SendInput((uint)arr.Length, arr, InputStructSize);
         }
+    }
+
+    public bool SendKeyAction(string rawKey, string rawAction)
+    {
+        string key = (rawKey ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(key) || !TryResolveVirtualKey(key, out ushort vk, out bool extended))
+        {
+            return false;
+        }
+
+        string action = (rawAction ?? "press").Trim().ToLowerInvariant();
+        switch (action)
+        {
+            case "down":
+                lock (_heldKeysLock)
+                {
+                    _heldKeys.Add((vk, extended));
+                }
+                INPUT[] downArr = [CreateVkInput(vk, extended, keyUp: false)];
+                _ = SendInput(1, downArr, InputStructSize);
+                return true;
+
+            case "up":
+                lock (_heldKeysLock)
+                {
+                    _heldKeys.Remove((vk, extended));
+                }
+                INPUT[] upArr = [CreateVkInput(vk, extended, keyUp: true)];
+                _ = SendInput(1, upArr, InputStructSize);
+                return true;
+
+            case "press":
+                INPUT[] pressArr =
+                [
+                    CreateVkInput(vk, extended, keyUp: false),
+                    CreateVkInput(vk, extended, keyUp: true)
+                ];
+                _ = SendInput(2, pressArr, InputStructSize);
+                return true;
+
+            default:
+                return false;
+        }
+    }
+
+    public void ReleaseAllHeldKeys()
+    {
+        List<(ushort Vk, bool Extended)> toRelease;
+        lock (_heldKeysLock)
+        {
+            if (_heldKeys.Count == 0)
+            {
+                return;
+            }
+            toRelease = _heldKeys.ToList();
+            _heldKeys.Clear();
+        }
+
+        INPUT[] arr = toRelease
+            .Select(k => CreateVkInput(k.Vk, k.Extended, keyUp: true))
+            .ToArray();
+        _ = SendInput((uint)arr.Length, arr, InputStructSize);
     }
 
     public bool SendKeyCombo(IReadOnlyList<string> keys)

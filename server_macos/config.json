@@ -1,6 +1,8 @@
 {
   "port": 5050,
-  "authToken": "pccontrol-s21-secret-2026",
+  "useTls": true,
+  "requireDeviceApproval": true,
+  "authToken": "",
   "uploadDirectory": "",
   "maxUploadBytes": 524288000,
   "allowAllDrives": true,

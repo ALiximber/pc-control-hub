@@ -18,7 +18,9 @@ import androidx.compose.ui.unit.IntSize
 import com.example.windows.model.ActiveStreamMode
 import com.example.windows.model.AppLaunchRequestDto
 import com.example.windows.model.AppLaunchResponseDto
+import com.example.windows.model.AudioStreamInitDto
 import com.example.windows.model.BrowseRootItem
+import com.example.windows.model.CameraInitPayload
 import com.example.windows.model.ClipboardGetPayload
 import com.example.windows.model.ClipboardSetPayload
 import com.example.windows.model.ClipboardTextDto
@@ -30,21 +32,26 @@ import com.example.windows.model.FileUploadResponseDto
 import com.example.windows.model.HealthResponseDto
 import com.example.windows.model.InstalledAppItem
 import com.example.windows.model.KeyComboPayload
+import com.example.windows.model.KeyEventPayload
 import com.example.windows.model.KeyTextPayload
-import com.example.windows.model.MacroItem
-import com.example.windows.model.MacroResultDto
-import com.example.windows.model.MacroRunPayload
 import com.example.windows.model.MediaControlPayload
+import com.example.windows.model.MicInitPayload
 import com.example.windows.model.MonitorInfoItem
 import com.example.windows.model.MouseClickPayload
 import com.example.windows.model.MouseMovePayload
 import com.example.windows.model.MouseScrollPayload
+import com.example.windows.model.OpenUrlRequestDto
+import com.example.windows.model.OpenUrlResponseDto
+import com.example.windows.model.PairRequestDto
+import com.example.windows.model.PairResponseDto
 import com.example.windows.model.PowerActionPayload
+import com.example.windows.model.QrPairingPayloadDto
+import com.example.windows.model.QuickActionRequestDto
+import com.example.windows.model.QuickActionResponseDto
 import com.example.windows.model.RemoteFileEntry
 import com.example.windows.model.ScreenStreamInitDto
 import com.example.windows.model.StreamQualityPreset
 import com.example.windows.model.TelemetryState
-import com.example.windows.ui.video.H264SurfaceDecoder
 import com.example.windows.model.TouchDownPayload
 import com.example.windows.model.TouchMovePayload
 import com.example.windows.model.TouchScrollPayload
@@ -52,6 +59,8 @@ import com.example.windows.model.TouchTapPayload
 import com.example.windows.model.TouchUpPayload
 import com.example.windows.model.VolumeSetPayload
 import com.example.windows.model.VolumeState
+import com.example.windows.ui.audio.PcAudioPlayer
+import com.example.windows.ui.video.H264SurfaceDecoder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -83,32 +92,32 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 
 class PcControlRepository(
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val onTrustOnFirstUseFingerprint: ((String) -> Unit)? = null
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
 
-    private val wsHttpClient = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
-        .build()
+    @Volatile
+    private var currentPinnedFp: String = "__UNINITIALIZED__"
 
-    private val restHttpClient = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(300, TimeUnit.SECONDS)
-        .writeTimeout(300, TimeUnit.SECONDS)
-        .build()
+    @Volatile
+    private var wsHttpClient: OkHttpClient = buildWsClient("")
+
+    @Volatile
+    private var restHttpClient: OkHttpClient = buildRestClient("")
 
     private val sessionCounter = AtomicInteger(0)
     private val screenSessionCounter = AtomicInteger(0)
+    private val audioSessionCounter = AtomicInteger(0)
+    private val cameraSessionCounter = AtomicInteger(0)
+    private val micSessionCounter = AtomicInteger(0)
 
     @Volatile
     private var activeSettings: ConnectionSettings = ConnectionSettings()
@@ -156,8 +165,24 @@ class PcControlRepository(
         }
     )
 
+    // --- Live PC Audio Stream (/ws/audio) ---
+    @Volatile
+    private var audioWebSocket: WebSocket? = null
+
+    @Volatile
+    private var audioDesiredActive: Boolean = false
+
+    private val pcAudioPlayer = PcAudioPlayer(scope)
+
+    // --- Phone Webcam & Mic Upload (/ws/camera, /ws/mic) ---
+    @Volatile
+    private var cameraWebSocket: WebSocket? = null
+
+    @Volatile
+    private var micWebSocket: WebSocket? = null
+
     // --- App icon cache ---
-    private val appIconCache = LruCache<String, ImageBitmap>(200)
+    private val appIconCache = LruCache<String, ImageBitmap>(220)
     private val missingAppIcons = ConcurrentHashMap.newKeySet<String>()
 
     // --- Active download cancellation ---
@@ -169,11 +194,14 @@ class PcControlRepository(
     private val _connectionStatus = MutableStateFlow(ConnectionStatus.DISCONNECTED)
     val connectionStatus: StateFlow<ConnectionStatus> = _connectionStatus.asStateFlow()
 
-    private val _statusDetail = MutableStateFlow("Configura la IP del PC en la pestaña Monitor")
+    private val _statusDetail = MutableStateFlow("Escanea el código QR del PC en la pestaña Monitor")
     val statusDetail: StateFlow<String> = _statusDetail.asStateFlow()
 
     private val _connectedHostname = MutableStateFlow("")
     val connectedHostname: StateFlow<String> = _connectedHostname.asStateFlow()
+
+    private val _isPairing = MutableStateFlow(false)
+    val isPairing: StateFlow<Boolean> = _isPairing.asStateFlow()
 
     private val _telemetry = MutableStateFlow(TelemetryState())
     val telemetry: StateFlow<TelemetryState> = _telemetry.asStateFlow()
@@ -183,12 +211,6 @@ class PcControlRepository(
 
     private val _remoteClipboard = MutableStateFlow("")
     val remoteClipboard: StateFlow<String> = _remoteClipboard.asStateFlow()
-
-    private val _macros = MutableStateFlow<List<MacroItem>>(emptyList())
-    val macros: StateFlow<List<MacroItem>> = _macros.asStateFlow()
-
-    private val _isLoadingMacros = MutableStateFlow(false)
-    val isLoadingMacros: StateFlow<Boolean> = _isLoadingMacros.asStateFlow()
 
     private val _installedApps = MutableStateFlow<List<InstalledAppItem>>(emptyList())
     val installedApps: StateFlow<List<InstalledAppItem>> = _installedApps.asStateFlow()
@@ -217,6 +239,21 @@ class PcControlRepository(
     private val _screenFps = MutableStateFlow(0)
     val screenFps: StateFlow<Int> = _screenFps.asStateFlow()
 
+    private val _isPcAudioStreaming = MutableStateFlow(false)
+    val isPcAudioStreaming: StateFlow<Boolean> = _isPcAudioStreaming.asStateFlow()
+
+    private val _pcAudioStatus = MutableStateFlow("Desactivado")
+    val pcAudioStatus: StateFlow<String> = _pcAudioStatus.asStateFlow()
+
+    private val _isPhoneCameraStreaming = MutableStateFlow(false)
+    val isPhoneCameraStreaming: StateFlow<Boolean> = _isPhoneCameraStreaming.asStateFlow()
+
+    private val _isPhoneMicStreaming = MutableStateFlow(false)
+    val isPhoneMicStreaming: StateFlow<Boolean> = _isPhoneMicStreaming.asStateFlow()
+
+    private val _phoneCameraMjpegUrl = MutableStateFlow("")
+    val phoneCameraMjpegUrl: StateFlow<String> = _phoneCameraMjpegUrl.asStateFlow()
+
     private val _uploadProgress = MutableStateFlow<Float?>(null)
     val uploadProgress: StateFlow<Float?> = _uploadProgress.asStateFlow()
 
@@ -235,28 +272,73 @@ class PcControlRepository(
     private val _downloadState = MutableStateFlow<DownloadTaskState?>(null)
     val downloadState: StateFlow<DownloadTaskState?> = _downloadState.asStateFlow()
 
-    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 24)
     val events: SharedFlow<String> = _events.asSharedFlow()
+
+    private fun buildWsClient(pinnedFp: String): OkHttpClient =
+        PinnedTlsClientFactory.createClient(
+            expectedSha256Fingerprint = pinnedFp,
+            connectTimeoutSeconds = 5L,
+            readTimeoutMillis = 0L,
+            pingIntervalSeconds = 20L,
+            onTrustOnFirstUse = { actualFp ->
+                if (activeSettings.certFingerprint.isBlank()) {
+                    onTrustOnFirstUseFingerprint?.invoke(actualFp)
+                }
+            }
+        )
+
+    private fun buildRestClient(pinnedFp: String): OkHttpClient =
+        PinnedTlsClientFactory.createClient(
+            expectedSha256Fingerprint = pinnedFp,
+            connectTimeoutSeconds = 6L,
+            readTimeoutMillis = 300_000L,
+            writeTimeoutSeconds = 300L,
+            onTrustOnFirstUse = { actualFp ->
+                if (activeSettings.certFingerprint.isBlank()) {
+                    onTrustOnFirstUseFingerprint?.invoke(actualFp)
+                }
+            }
+        )
+
+    private fun ensureTlsClients(fingerprint: String) {
+        val norm = PinnedTlsClientFactory.normalizeFingerprint(fingerprint)
+        if (norm != currentPinnedFp) {
+            currentPinnedFp = norm
+            wsHttpClient = buildWsClient(norm)
+            restHttpClient = buildRestClient(norm)
+        }
+    }
+
+    private fun wsScheme(): String = if (activeSettings.useTls) "wss" else "ws"
+    private fun httpScheme(): String = if (activeSettings.useTls) "https" else "http"
 
     fun connect(settings: ConnectionSettings, forceReconnect: Boolean = true) {
         val cleanIp = settings.serverIp.trim()
         val prev = activeSettings
         activeSettings = settings.copy(serverIp = cleanIp)
+        ensureTlsClients(settings.certFingerprint)
 
         if (cleanIp.isEmpty()) {
-            disconnect("Introduce la IP local de tu PC Windows 10")
+            disconnect("Escanea el código QR del PC o introduce su IP en Monitor")
+            return
+        }
+
+        if (settings.authToken.isBlank()) {
+            disconnect("Equipo sin vincular: escanea el QR del PC o pulsa Solicitar Acceso")
             return
         }
 
         val endpointChanged = prev.serverIp != cleanIp ||
             prev.serverPort != settings.serverPort ||
-            prev.authToken != settings.authToken
+            prev.authToken != settings.authToken ||
+            prev.useTls != settings.useTls ||
+            prev.certFingerprint != settings.certFingerprint
 
         if (endpointChanged) {
             appIconCache.evictAll()
             missingAppIcons.clear()
             _connectedHostname.value = ""
-            _macros.value = emptyList()
             _installedApps.value = emptyList()
             _monitors.value = emptyList()
             _browseRoots.value = emptyList()
@@ -280,6 +362,9 @@ class PcControlRepository(
     fun disconnect(reason: String = "Desconectado") {
         manualStop = true
         stopScreenStream()
+        stopPcAudioStream()
+        stopPhoneCameraUpload()
+        stopPhoneMicUpload()
         reconnectJob?.cancel()
         sessionCounter.incrementAndGet()
         webSocket?.close(1000, "Client closed")
@@ -288,9 +373,124 @@ class PcControlRepository(
         _statusDetail.value = reason
     }
 
+    // --- QR Pairing & Device Approval ---
+    suspend fun pairWithQrPayload(
+        qrPayload: QrPairingPayloadDto,
+        deviceId: String,
+        deviceName: String
+    ): Result<Pair<String, PairResponseDto>> = withContext(Dispatchers.IO) {
+        val candidates = qrPayload.ips.map { it.trim() }.filter { it.isNotEmpty() }
+        if (candidates.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("El código QR no contiene una IP local válida."))
+        }
+
+        _isPairing.value = true
+        _statusDetail.value = "Esperando confirmación en la pantalla del PC (${qrPayload.name})..."
+        try {
+            val pairClient = PinnedTlsClientFactory.createClient(
+                expectedSha256Fingerprint = if (qrPayload.tls) qrPayload.fingerprint else "",
+                connectTimeoutSeconds = 4L,
+                readTimeoutMillis = 52_000L, // Allows up to 45s user approval dialog on PC
+                writeTimeoutSeconds = 10L
+            )
+
+            val scheme = if (qrPayload.tls) "https" else "http"
+            val reqBody = json.encodeToString(
+                PairRequestDto(
+                    deviceId = deviceId,
+                    deviceName = deviceName,
+                    pairCode = qrPayload.code
+                )
+            ).toRequestBody("application/json; charset=utf-8".toMediaType())
+
+            var lastError: Throwable? = null
+            for (ip in candidates) {
+                try {
+                    val req = Request.Builder()
+                        .url("$scheme://$ip:${qrPayload.port}/api/pair/request")
+                        .post(reqBody)
+                        .build()
+
+                    pairClient.newCall(req).execute().use { resp ->
+                        val raw = resp.body?.string().orEmpty()
+                        val dto = runCatching { json.decodeFromString<PairResponseDto>(raw) }.getOrNull()
+                        if (resp.isSuccessful && dto != null && dto.approved && dto.authToken.isNotBlank()) {
+                            return@withContext Result.success(ip to dto)
+                        }
+                        val msg = dto?.message?.takeIf { it.isNotBlank() }
+                            ?: "Vinculación rechazada por el PC (HTTP ${resp.code})"
+                        return@withContext Result.failure(SecurityException(msg))
+                    }
+                } catch (e: Exception) {
+                    lastError = e
+                }
+            }
+
+            Result.failure(lastError ?: IllegalStateException("No se pudo conectar a las IPs del código QR"))
+        } finally {
+            _isPairing.value = false
+        }
+    }
+
+    suspend fun requestManualDeviceApproval(
+        ip: String,
+        port: Int,
+        useTls: Boolean,
+        deviceId: String,
+        deviceName: String
+    ): Result<PairResponseDto> = withContext(Dispatchers.IO) {
+        val cleanIp = ip.trim()
+        if (cleanIp.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Introduce la IP local del PC primero"))
+        }
+
+        _isPairing.value = true
+        _statusDetail.value = "Pulsa 'Permitir Acceso' en la ventana que apareció en tu PC..."
+        try {
+            var tofuFp = ""
+            val pairClient = PinnedTlsClientFactory.createClient(
+                expectedSha256Fingerprint = "",
+                connectTimeoutSeconds = 5L,
+                readTimeoutMillis = 52_000L,
+                writeTimeoutSeconds = 10L,
+                onTrustOnFirstUse = { fp -> tofuFp = fp }
+            )
+
+            val scheme = if (useTls) "https" else "http"
+            val reqBody = json.encodeToString(
+                PairRequestDto(
+                    deviceId = deviceId,
+                    deviceName = deviceName,
+                    pairCode = ""
+                )
+            ).toRequestBody("application/json; charset=utf-8".toMediaType())
+
+            val req = Request.Builder()
+                .url("$scheme://$cleanIp:$port/api/pair/request")
+                .post(reqBody)
+                .build()
+
+            pairClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val dto = runCatching { json.decodeFromString<PairResponseDto>(raw) }.getOrNull()
+                if (resp.isSuccessful && dto != null && dto.approved && dto.authToken.isNotBlank()) {
+                    val resolvedFp = dto.certFingerprint.ifBlank { tofuFp }
+                    return@withContext Result.success(dto.copy(certFingerprint = resolvedFp))
+                }
+                val msg = dto?.message?.takeIf { it.isNotBlank() }
+                    ?: "Solicitud rechazada en el PC (HTTP ${resp.code})"
+                Result.failure(SecurityException(msg))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        } finally {
+            _isPairing.value = false
+        }
+    }
+
     private fun openSocketInternal(isRetry: Boolean) {
         val cfg = activeSettings
-        if (cfg.serverIp.isBlank()) return
+        if (cfg.serverIp.isBlank() || cfg.authToken.isBlank()) return
 
         val sessionId = sessionCounter.incrementAndGet()
         webSocket?.cancel()
@@ -301,13 +501,14 @@ class PcControlRepository(
         } else {
             ConnectionStatus.CONNECTING
         }
+        val modeTag = if (cfg.useTls) "WSS TLS" else "WS"
         _statusDetail.value = if (isRetry) {
-            "Reconectando a ${cfg.serverIp}:${cfg.serverPort} (intento ${reconnectAttempt + 1})..."
+            "Reconectando ($modeTag) a ${cfg.serverIp}:${cfg.serverPort} (intento ${reconnectAttempt + 1})..."
         } else {
-            "Conectando a ${cfg.serverIp}:${cfg.serverPort}..."
+            "Conectando ($modeTag) a ${cfg.serverIp}:${cfg.serverPort}..."
         }
 
-        val wsUrl = "ws://${cfg.serverIp}:${cfg.serverPort}/ws"
+        val wsUrl = "${wsScheme()}://${cfg.serverIp}:${cfg.serverPort}/ws"
         val request = try {
             Request.Builder()
                 .url(wsUrl)
@@ -325,11 +526,11 @@ class PcControlRepository(
                 if (sessionId != sessionCounter.get()) return
                 reconnectAttempt = 0
                 _connectionStatus.value = ConnectionStatus.CONNECTED
-                _statusDetail.value = "Conectado a ${cfg.serverIp}:${cfg.serverPort}"
+                val secLabel = if (cfg.useTls) "Cifrado TLS" else "LAN"
+                _statusDetail.value = "Conectado ($secLabel) a ${cfg.serverIp}:${cfg.serverPort}"
 
                 scope.launch {
                     fetchHealthQuietly()
-                    refreshMacros(silent = true)
                     fetchMonitors(silent = true)
                     if (_installedApps.value.isEmpty()) {
                         refreshInstalledApps(forceRefresh = false, silent = true)
@@ -360,8 +561,8 @@ class PcControlRepository(
                 if (sessionId != sessionCounter.get()) return
                 if (response?.code == 401) {
                     _connectionStatus.value = ConnectionStatus.AUTH_ERROR
-                    _statusDetail.value = "Error 401: Token Bearer rechazado por el servidor"
-                    emitEvent("Autenticación fallida (401). Verifica el Token.")
+                    _statusDetail.value = "Error 401: Dispositivo no autorizado. Escanea el código QR del PC."
+                    emitEvent("Acceso no autorizado (401). Vincula con el código QR.")
                     return
                 }
 
@@ -407,21 +608,13 @@ class PcControlRepository(
                     _remoteClipboard.value = clip.text
                 }
 
-                "macro_result" -> {
-                    val res = json.decodeFromString<MacroResultDto>(rawJson)
-                    emitEvent(res.message.ifBlank {
-                        if (res.success) "Macro '${res.macroId}' ejecutada"
-                        else "Falló macro '${res.macroId}'"
-                    })
-                }
-
                 "error" -> {
                     val msg = root["message"]?.jsonPrimitive?.contentOrNull ?: "Error en servidor"
                     emitEvent(msg)
                 }
             }
         } catch (_: Exception) {
-            // Ignore malformed unexpected frame
+            // Ignore malformed frame
         }
     }
 
@@ -433,7 +626,7 @@ class PcControlRepository(
         return ws.send(encodedJson)
     }
 
-    // --- Relative Trackpad & Keyboard WS ---
+    // --- Relative Trackpad, Full Keyboard & Virtual Gamepad WS ---
     fun sendMouseMove(dx: Double, dy: Double) {
         if (dx == 0.0 && dy == 0.0) return
         sendJsonFrame(json.encodeToString(MouseMovePayload(dx = dx, dy = dy)))
@@ -462,6 +655,157 @@ class PcControlRepository(
         }
     }
 
+    fun sendKeyEvent(key: String, action: String = "press") {
+        if (key.isBlank()) return
+        sendJsonFrame(json.encodeToString(KeyEventPayload(key = key, action = action)))
+    }
+
+    // --- Phone Webcam & Mic Upload (/ws/camera & /ws/mic) ---
+    fun startPhoneCameraUpload(width: Int, height: Int, fps: Int, facing: String) {
+        val cfg = activeSettings
+        if (cfg.serverIp.isBlank() || cfg.authToken.isBlank()) {
+            emitEvent("Vincula tu PC antes de iniciar la Webcam")
+            return
+        }
+
+        val sessionId = cameraSessionCounter.incrementAndGet()
+        cameraWebSocket?.close(1000, "Restarting camera")
+        cameraWebSocket = null
+
+        val url = "${wsScheme()}://${cfg.serverIp}:${cfg.serverPort}/ws/camera"
+        val req = try {
+            Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer ${cfg.authToken}")
+                .build()
+        } catch (_: Exception) {
+            return
+        }
+
+        cameraWebSocket = wsHttpClient.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (sessionId != cameraSessionCounter.get()) return
+                _isPhoneCameraStreaming.value = true
+                webSocket.send(
+                    json.encodeToString(
+                        CameraInitPayload(
+                            width = width,
+                            height = height,
+                            fps = fps,
+                            facing = facing
+                        )
+                    )
+                )
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (sessionId != cameraSessionCounter.get()) return
+                try {
+                    val obj = json.parseToJsonElement(text).jsonObject
+                    val mjpeg = obj["mjpegUrl"]?.jsonPrimitive?.contentOrNull
+                    if (!mjpeg.isNullOrBlank()) {
+                        _phoneCameraMjpegUrl.value = mjpeg
+                    }
+                } catch (_: Exception) {
+                    // Ignore
+                }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (sessionId != cameraSessionCounter.get()) return
+                _isPhoneCameraStreaming.value = false
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (sessionId != cameraSessionCounter.get()) return
+                _isPhoneCameraStreaming.value = false
+                emitEvent("Webcam desconectada: ${t.localizedMessage ?: "error de red"}")
+            }
+        })
+    }
+
+    fun sendPhoneCameraFrame(jpegBytes: ByteArray) {
+        val ws = cameraWebSocket ?: return
+        if (!_isPhoneCameraStreaming.value) return
+        // Drop frame if Wi-Fi queue exceeds 512 KB to keep latency ultra-low
+        if (ws.queueSize() > 512_000L) return
+        ws.send(ByteString.of(*jpegBytes))
+    }
+
+    fun stopPhoneCameraUpload() {
+        cameraSessionCounter.incrementAndGet()
+        cameraWebSocket?.close(1000, "Camera stopped")
+        cameraWebSocket = null
+        _isPhoneCameraStreaming.value = false
+        _phoneCameraMjpegUrl.value = ""
+    }
+
+    fun startPhoneMicUpload(sampleRate: Int = 48000, channels: Int = 1) {
+        val cfg = activeSettings
+        if (cfg.serverIp.isBlank() || cfg.authToken.isBlank()) return
+
+        val sessionId = micSessionCounter.incrementAndGet()
+        micWebSocket?.close(1000, "Restarting mic")
+        micWebSocket = null
+
+        val url = "${wsScheme()}://${cfg.serverIp}:${cfg.serverPort}/ws/mic"
+        val req = try {
+            Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer ${cfg.authToken}")
+                .build()
+        } catch (_: Exception) {
+            return
+        }
+
+        micWebSocket = wsHttpClient.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (sessionId != micSessionCounter.get()) return
+                _isPhoneMicStreaming.value = true
+                webSocket.send(
+                    json.encodeToString(
+                        MicInitPayload(
+                            sampleRate = sampleRate,
+                            channels = channels
+                        )
+                    )
+                )
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (sessionId != micSessionCounter.get()) return
+                _isPhoneMicStreaming.value = false
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (sessionId != micSessionCounter.get()) return
+                _isPhoneMicStreaming.value = false
+            }
+        })
+    }
+
+    fun sendPhoneMicChunk(pcmBytes: ByteArray) {
+        val ws = micWebSocket ?: return
+        if (!_isPhoneMicStreaming.value) return
+        if (ws.queueSize() > 64_000L) return
+        ws.send(ByteString.of(*pcmBytes))
+    }
+
+    fun stopPhoneMicUpload() {
+        micSessionCounter.incrementAndGet()
+        micWebSocket?.close(1000, "Mic stopped")
+        micWebSocket = null
+        _isPhoneMicStreaming.value = false
+    }
+
     fun sendMediaControl(action: String) {
         if (!sendJsonFrame(json.encodeToString(MediaControlPayload(action = action)))) {
             emitEvent("No hay conexión activa con el PC")
@@ -477,17 +821,16 @@ class PcControlRepository(
         sendJsonFrame(json.encodeToString(VolumeSetPayload(level = clamped)))
     }
 
+    fun adjustVolumeByDelta(delta: Int) {
+        val next = (_volumeState.value.level + delta).coerceIn(0, 100)
+        sendVolumeSet(next)
+    }
+
     fun sendPowerAction(action: String) {
         if (sendJsonFrame(json.encodeToString(PowerActionPayload(action = action)))) {
             emitEvent("Comando '$action' enviado al PC")
         } else {
             emitEvent("No hay conexión activa con el PC")
-        }
-    }
-
-    fun runMacro(macroId: String) {
-        if (!sendJsonFrame(json.encodeToString(MacroRunPayload(macroId = macroId)))) {
-            emitEvent("No conectado: imposible ejecutar macro")
         }
     }
 
@@ -574,11 +917,108 @@ class PcControlRepository(
         )
     }
 
+    // --- Live PC Audio Stream (/ws/audio) ---
+    fun togglePcAudioStream() {
+        if (_isPcAudioStreaming.value || audioDesiredActive) {
+            stopPcAudioStream()
+        } else {
+            startPcAudioStream()
+        }
+    }
+
+    fun startPcAudioStream() {
+        val cfg = activeSettings
+        if (cfg.serverIp.isBlank() || cfg.authToken.isBlank()) {
+            emitEvent("Conéctate primero al PC para escuchar su audio")
+            return
+        }
+
+        audioDesiredActive = true
+        val streamId = audioSessionCounter.incrementAndGet()
+        audioWebSocket?.close(1000, "Restarting audio")
+        audioWebSocket = null
+
+        _pcAudioStatus.value = "Conectando audio..."
+        val url = "${wsScheme()}://${cfg.serverIp}:${cfg.serverPort}/ws/audio"
+        val req = try {
+            Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer ${cfg.authToken}")
+                .build()
+        } catch (_: Exception) {
+            audioDesiredActive = false
+            _pcAudioStatus.value = "URL inválida"
+            return
+        }
+
+        audioWebSocket = wsHttpClient.newWebSocket(req, object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (streamId != audioSessionCounter.get()) return
+                _isPcAudioStreaming.value = true
+                _pcAudioStatus.value = "Recibiendo audio del PC en vivo"
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (streamId != audioSessionCounter.get()) return
+                try {
+                    if (text.contains("audio_init")) {
+                        val init = json.decodeFromString<AudioStreamInitDto>(text)
+                        if (!init.supported) {
+                            emitEvent(init.message.ifBlank { "Audio loopback no soportado en este servidor" })
+                            stopPcAudioStream()
+                            return
+                        }
+                        pcAudioPlayer.configureAndStart(init.sampleRate, init.channels)
+                        _pcAudioStatus.value = "${init.sampleRate / 1000} kHz Estéreo Baja Latencia"
+                    }
+                } catch (_: Exception) {
+                    // Ignore
+                }
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                if (streamId != audioSessionCounter.get()) return
+                pcAudioPlayer.submitPcmChunk(bytes.toByteArray())
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (streamId != audioSessionCounter.get()) return
+                pcAudioPlayer.stop()
+                _isPcAudioStreaming.value = false
+                _pcAudioStatus.value = "Desactivado"
+                audioDesiredActive = false
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (streamId != audioSessionCounter.get()) return
+                pcAudioPlayer.stop()
+                _isPcAudioStreaming.value = false
+                audioDesiredActive = false
+                _pcAudioStatus.value = "Desconectado"
+                emitEvent("Audio del PC desconectado: ${t.localizedMessage ?: "error de red"}")
+            }
+        })
+    }
+
+    fun stopPcAudioStream() {
+        audioDesiredActive = false
+        audioSessionCounter.incrementAndGet()
+        audioWebSocket?.close(1000, "Audio stopped")
+        audioWebSocket = null
+        pcAudioPlayer.stop()
+        _isPcAudioStreaming.value = false
+        _pcAudioStatus.value = "Desactivado"
+    }
+
     // --- Live Binary Screen Stream (/ws/screen: Hardware H.264 + JPEG fallback) ---
     fun startScreenStream(monitorIndex: Int, preset: StreamQualityPreset) {
         val cfg = activeSettings
-        if (cfg.serverIp.isBlank()) {
-            emitEvent("Configura la IP del PC antes de abrir Pantalla Completa")
+        if (cfg.serverIp.isBlank() || cfg.authToken.isBlank()) {
+            emitEvent("Vincula tu PC antes de abrir Pantalla Completa")
             return
         }
 
@@ -667,7 +1107,7 @@ class PcControlRepository(
 
         val preset = currentStreamPreset
         val mon = currentStreamMonitor
-        val url = "ws://${cfg.serverIp}:${cfg.serverPort}/ws/screen" +
+        val url = "${wsScheme()}://${cfg.serverIp}:${cfg.serverPort}/ws/screen" +
             "?codec=h264&monitor=$mon&fps=${preset.fps}&bitrateKbps=${preset.bitrateKbps}" +
             "&quality=${preset.quality}&maxWidth=${preset.maxWidth}"
 
@@ -712,7 +1152,6 @@ class PcControlRepository(
                 val payload = bytes.toByteArray()
                 if (payload.size < 4) return
 
-                // Automatic JPEG detection for macOS server or fallback mode (JPEG SOI 0xFF 0xD8)
                 val isJpegFrame = _streamMode.value == ActiveStreamMode.JPEG ||
                     (_streamMode.value == ActiveStreamMode.NONE &&
                         payload[0] == 0xFF.toByte() &&
@@ -779,7 +1218,7 @@ class PcControlRepository(
     private fun baseApiUrl(): String? {
         val cfg = activeSettings
         if (cfg.serverIp.isBlank()) return null
-        return "http://${cfg.serverIp}:${cfg.serverPort}/api"
+        return "${httpScheme()}://${cfg.serverIp}:${cfg.serverPort}/api"
     }
 
     private fun Request.Builder.withBearerAuth(): Request.Builder =
@@ -810,7 +1249,7 @@ class PcControlRepository(
 
     suspend fun checkHealthExplicit(): Result<HealthResponseDto> = withContext(Dispatchers.IO) {
         val base = baseApiUrl()
-            ?: return@withContext Result.failure(IllegalStateException("Configura primero la IP del servidor"))
+            ?: return@withContext Result.failure(IllegalStateException("Vincula primero tu PC con el código QR"))
 
         try {
             val req = Request.Builder()
@@ -829,6 +1268,32 @@ class PcControlRepository(
                 val dto = json.decodeFromString<HealthResponseDto>(resp.body?.string().orEmpty())
                 _connectedHostname.value = dto.hostname
                 Result.success(dto)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun openUrlOnPc(url: String): Result<OpenUrlResponseDto> = withContext(Dispatchers.IO) {
+        val base = baseApiUrl()
+            ?: return@withContext Result.failure(IllegalStateException("Vincula primero tu PC"))
+
+        try {
+            val bodyJson = json.encodeToString(OpenUrlRequestDto(url = url.trim()))
+            val req = Request.Builder()
+                .url("$base/open-url")
+                .withBearerAuth()
+                .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+
+            restHttpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                val dto = runCatching { json.decodeFromString<OpenUrlResponseDto>(raw) }.getOrNull()
+                if (resp.isSuccessful && dto != null && dto.success) {
+                    Result.success(dto)
+                } else {
+                    Result.failure(IllegalStateException(dto?.message ?: "Error HTTP ${resp.code}"))
+                }
             }
         } catch (e: Exception) {
             Result.failure(e)
@@ -857,12 +1322,12 @@ class PcControlRepository(
         }
     }
 
-    // --- Installed Windows Apps ---
+    // --- Installed PC/Mac Apps ---
     suspend fun refreshInstalledApps(forceRefresh: Boolean = false, silent: Boolean = false) =
         withContext(Dispatchers.IO) {
             val base = baseApiUrl()
             if (base == null) {
-                if (!silent) emitEvent("Configura la IP del servidor en Monitor")
+                if (!silent) emitEvent("Vincula tu PC en la pestaña Monitor")
                 return@withContext
             }
 
@@ -887,7 +1352,7 @@ class PcControlRepository(
                         resp.isSuccessful -> {
                             val list = json.decodeFromString<List<InstalledAppItem>>(resp.body?.string().orEmpty())
                             _installedApps.value = list
-                            if (!silent) emitEvent("${list.size} aplicaciones de Windows detectadas")
+                            if (!silent) emitEvent("${list.size} aplicaciones detectadas")
                         }
                         else -> {
                             if (!silent) emitEvent("Error HTTP ${resp.code} al obtener aplicaciones")
@@ -941,7 +1406,7 @@ class PcControlRepository(
     suspend fun launchInstalledApp(appId: String) = withContext(Dispatchers.IO) {
         val base = baseApiUrl()
         if (base == null) {
-            emitEvent("Configura la IP del servidor primero")
+            emitEvent("Vincula tu PC primero")
             return@withContext
         }
 
@@ -965,7 +1430,7 @@ class PcControlRepository(
                     }
                 }
                 if (resp.isSuccessful) {
-                    emitEvent("Aplicación iniciada en Windows")
+                    emitEvent("Aplicación iniciada en el PC")
                 } else {
                     emitEvent("Error HTTP ${resp.code} al abrir aplicación")
                 }
@@ -975,49 +1440,10 @@ class PcControlRepository(
         }
     }
 
-    // --- Macros ---
-    suspend fun refreshMacros(silent: Boolean = false) = withContext(Dispatchers.IO) {
-        val base = baseApiUrl()
-        if (base == null) {
-            if (!silent) emitEvent("Configura la IP del servidor en Monitor")
-            return@withContext
-        }
-
-        _isLoadingMacros.value = true
-        try {
-            val req = Request.Builder()
-                .url("$base/macros")
-                .withBearerAuth()
-                .get()
-                .build()
-
-            restHttpClient.newCall(req).execute().use { resp ->
-                when {
-                    resp.code == 401 -> {
-                        if (!silent) emitEvent("Token inválido al cargar macros (401)")
-                    }
-                    resp.isSuccessful -> {
-                        val raw = resp.body?.string().orEmpty()
-                        val list = json.decodeFromString<List<MacroItem>>(raw)
-                        _macros.value = list
-                        if (!silent) emitEvent("${list.size} macros sincronizadas")
-                    }
-                    else -> {
-                        if (!silent) emitEvent("Error HTTP ${resp.code} al obtener macros")
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            if (!silent) emitEvent("No se pudieron cargar macros: ${e.localizedMessage ?: "error de red"}")
-        } finally {
-            _isLoadingMacros.value = false
-        }
-    }
-
     // --- Clipboard & Upload ---
     suspend fun fetchClipboardFromPc(): Result<String> = withContext(Dispatchers.IO) {
         val base = baseApiUrl()
-            ?: return@withContext Result.failure(IllegalStateException("Configura la IP del servidor"))
+            ?: return@withContext Result.failure(IllegalStateException("Vincula primero tu PC"))
 
         try {
             val req = Request.Builder()
@@ -1041,7 +1467,7 @@ class PcControlRepository(
 
     suspend fun sendClipboardToPc(text: String): Result<Unit> = withContext(Dispatchers.IO) {
         val base = baseApiUrl()
-            ?: return@withContext Result.failure(IllegalStateException("Configura la IP del servidor"))
+            ?: return@withContext Result.failure(IllegalStateException("Vincula primero tu PC"))
 
         try {
             val payload = json.encodeToString(ClipboardTextDto(text = text))
@@ -1068,7 +1494,7 @@ class PcControlRepository(
         uri: Uri
     ): Result<FileUploadResponseDto> = withContext(Dispatchers.IO) {
         val base = baseApiUrl()
-            ?: return@withContext Result.failure(IllegalStateException("Configura la IP del servidor primero"))
+            ?: return@withContext Result.failure(IllegalStateException("Vincula primero tu PC"))
 
         val (displayName, fileSize) = resolveFileMetadata(contentResolver, uri)
         val mimeType = contentResolver.getType(uri) ?: "application/octet-stream"
@@ -1126,7 +1552,7 @@ class PcControlRepository(
         withContext(Dispatchers.IO) {
             val base = baseApiUrl()
             if (base == null) {
-                if (!silent) emitEvent("Configura la IP del servidor en Monitor")
+                if (!silent) emitEvent("Vincula tu PC en la pestaña Monitor")
                 return@withContext
             }
 
@@ -1156,7 +1582,7 @@ class PcControlRepository(
     suspend fun browseDirectory(path: String, silent: Boolean = false) = withContext(Dispatchers.IO) {
         val base = baseApiUrl()
         if (base == null) {
-            if (!silent) emitEvent("Configura la IP del servidor en Monitor")
+            if (!silent) emitEvent("Vincula tu PC en Monitor")
             return@withContext
         }
 
@@ -1176,7 +1602,7 @@ class PcControlRepository(
                         _currentDirectory.value = json.decodeFromString<DirectoryListingResponse>(raw)
                     }
                     resp.code == 403 -> {
-                        emitEvent("Acceso denegado: carpeta protegida por Windows")
+                        emitEvent("Acceso denegado: carpeta protegida por el sistema")
                     }
                     resp.code == 404 -> {
                         emitEvent("La carpeta ya no existe en el PC")
@@ -1202,7 +1628,7 @@ class PcControlRepository(
 
         val base = baseApiUrl()
         if (base == null) {
-            emitEvent("Configura la IP del servidor primero")
+            emitEvent("Vincula tu PC primero")
             return
         }
 
@@ -1384,5 +1810,57 @@ class PcControlRepository(
 
     fun emitEvent(message: String) {
         _events.tryEmit(message)
+    }
+
+    companion object {
+        private val quickJson = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+        }
+
+        /**
+         * Ejecuta acciones instantáneas (< 40 ms) desde el Widget de Inicio o Quick Settings Tiles
+         * usando la configuración guardada en DataStore.
+         */
+        suspend fun executeBackgroundQuickAction(
+            context: Context,
+            action: String
+        ): Result<QuickActionResponseDto> = withContext(Dispatchers.IO) {
+            val store = SettingsStore(context.applicationContext)
+            val cfg = store.readSnapshot()
+            if (cfg.serverIp.isBlank() || cfg.authToken.isBlank()) {
+                return@withContext Result.failure(
+                    IllegalStateException("Abre PC Control Hub y escanea el código QR primero")
+                )
+            }
+
+            val client = PinnedTlsClientFactory.createClient(
+                expectedSha256Fingerprint = if (cfg.useTls) cfg.certFingerprint else "",
+                connectTimeoutSeconds = 3L,
+                readTimeoutMillis = 4_000L,
+                writeTimeoutSeconds = 4L
+            )
+
+            val scheme = if (cfg.useTls) "https" else "http"
+            val bodyJson = quickJson.encodeToString(QuickActionRequestDto(action = action))
+            val req = Request.Builder()
+                .url("$scheme://${cfg.serverIp}:${cfg.serverPort}/api/quick-action")
+                .header("Authorization", "Bearer ${cfg.authToken}")
+                .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+
+            try {
+                client.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        return@withContext Result.failure(IllegalStateException("HTTP ${resp.code}"))
+                    }
+                    val dto = quickJson.decodeFromString<QuickActionResponseDto>(raw)
+                    Result.success(dto)
+                }
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
     }
 }

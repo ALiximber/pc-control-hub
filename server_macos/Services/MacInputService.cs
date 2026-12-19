@@ -6,7 +6,6 @@ namespace MacControlServer.Services;
 
 public sealed class MacInputService
 {
-    // NX Media Key constants (IOKit/hidsystem/ev_keymap.h)
     public const int NX_KEYTYPE_PLAY = 16;
     public const int NX_KEYTYPE_NEXT = 17;
     public const int NX_KEYTYPE_PREVIOUS = 18;
@@ -20,6 +19,9 @@ public sealed class MacInputService
     private bool _isLeftDown;
     private bool _isRightDown;
 
+    private readonly object _heldLock = new();
+    private readonly HashSet<ushort> _heldKeyCodes = [];
+
     // macOS Virtual KeyCodes (Carbon Events.h / HIToolbox)
     private static readonly Dictionary<string, ushort> MacKeyMap = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -31,6 +33,18 @@ public sealed class MacInputService
         ["8"] = 0x1C, ["0"] = 0x1D, ["O"] = 0x1F, ["U"] = 0x20, ["I"] = 0x22,
         ["P"] = 0x23, ["L"] = 0x25, ["J"] = 0x26, ["K"] = 0x28, ["N"] = 0x2D,
         ["M"] = 0x2E,
+
+        ["EQUALS"] = 0x18, ["="] = 0x18,
+        ["MINUS"] = 0x1B, ["-"] = 0x1B,
+        ["RBRACKET"] = 0x1E, ["]"] = 0x1E,
+        ["LBRACKET"] = 0x21, ["["] = 0x21,
+        ["QUOTE"] = 0x27, ["'"] = 0x27,
+        ["SEMICOLON"] = 0x29, [";"] = 0x29,
+        ["BACKSLASH"] = 0x2A, ["\\"] = 0x2A,
+        ["COMMA"] = 0x2B, [","] = 0x2B,
+        ["SLASH"] = 0x2C, ["/"] = 0x2C,
+        ["PERIOD"] = 0x2F, ["."] = 0x2F,
+        ["GRAVE"] = 0x32, ["`"] = 0x32,
 
         ["ENTER"] = 0x24,
         ["RETURN"] = 0x24,
@@ -61,6 +75,7 @@ public sealed class MacInputService
 
         ["PRTSC"] = 0x69,
         ["INSERT"] = 0x72,
+        ["INS"] = 0x72,
         ["HOME"] = 0x73,
         ["PGUP"] = 0x74,
         ["PAGEUP"] = 0x74,
@@ -203,7 +218,6 @@ public sealed class MacInputService
         int wheelY;
         lock (_accumLock)
         {
-            // Scale from Win32 120 delta convention to smooth macOS Quartz pixel units
             _remScrollX += dx * 0.35;
             _remScrollY += dy * 0.35;
             wheelX = (int)Math.Truncate(_remScrollX);
@@ -245,7 +259,6 @@ public sealed class MacInputService
             return;
         }
 
-        // Send in clean chunks of up to 16 UTF-16 code units per CGEvent
         const int chunkSize = 16;
         int index = 0;
 
@@ -271,7 +284,6 @@ public sealed class MacInputService
                 len++;
             }
 
-            // Avoid splitting UTF-16 surrogate pairs
             if (len > 1 && char.IsHighSurrogate(text[index + len - 1]))
             {
                 len--;
@@ -308,6 +320,55 @@ public sealed class MacInputService
         }
     }
 
+    public bool SendKeyAction(string rawKey, string rawAction)
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            return false;
+        }
+
+        string key = (rawKey ?? string.Empty).Trim();
+        if (!MacKeyMap.TryGetValue(key, out ushort vk))
+        {
+            return false;
+        }
+
+        string action = (rawAction ?? "press").Trim().ToLowerInvariant();
+        switch (action)
+        {
+            case "down":
+                lock (_heldLock) { _heldKeyCodes.Add(vk); }
+                PostVirtualKey(vk, keyDown: true, flags: 0);
+                return true;
+            case "up":
+                lock (_heldLock) { _heldKeyCodes.Remove(vk); }
+                PostVirtualKey(vk, keyDown: false, flags: 0);
+                return true;
+            case "press":
+                PostVirtualKey(vk, keyDown: true, flags: 0);
+                PostVirtualKey(vk, keyDown: false, flags: 0);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    public void ReleaseAllHeldKeys()
+    {
+        if (!OperatingSystem.IsMacOS()) return;
+        List<ushort> codes;
+        lock (_heldLock)
+        {
+            if (_heldKeyCodes.Count == 0) return;
+            codes = _heldKeyCodes.ToList();
+            _heldKeyCodes.Clear();
+        }
+        foreach (ushort vk in codes)
+        {
+            PostVirtualKey(vk, keyDown: false, flags: 0);
+        }
+    }
+
     public bool SendKeyCombo(IReadOnlyList<string> rawKeys)
     {
         if (!OperatingSystem.IsMacOS() || rawKeys.Count == 0)
@@ -325,27 +386,22 @@ public sealed class MacInputService
             return false;
         }
 
-        // Ergonomic adaptation of common Windows quick-shortcuts from Android UI onto macOS
         if (_configProvider.Current.MapCtrlShortcutsToCommand)
         {
             if (keys.Count == 2 && keys[0] == "ALT" && keys[1] == "TAB")
             {
-                // Alt+Tab -> Cmd+Tab on macOS
                 keys[0] = "CMD";
             }
             else if (keys.Count == 2 && keys[0] == "WIN" && keys[1] == "D")
             {
-                // Win+D (Show Desktop) -> Fn/F11 Show Desktop on macOS
                 keys = ["F11"];
             }
             else if (keys.Count == 1 && keys[0] == "WIN")
             {
-                // Single Win tap -> Spotlight (Cmd+Space) on macOS
                 keys = ["CMD", "SPACE"];
             }
             else if (keys.Count == 2 && keys[0] == "CTRL" && keys[1] is "C" or "V" or "X" or "Z" or "A" or "S" or "F" or "T" or "W")
             {
-                // Ctrl+C / Ctrl+V -> Cmd+C / Cmd+V on macOS
                 keys[0] = "CMD";
             }
         }
@@ -403,7 +459,6 @@ public sealed class MacInputService
         PostSystemMediaKey(nxKeyType, isDown: false);
     }
 
-    // --- Absolute Touch Navigation (Fullscreen Mirror Mode) ---
     public bool TouchTap(double normX, double normY, int monitorIndex, string button, bool doubleTap)
     {
         if (!OperatingSystem.IsMacOS())
@@ -559,7 +614,6 @@ public sealed class MacInputService
             IntPtr createSel = sel_registerName("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:");
             IntPtr cgEventSel = sel_registerName("CGEvent");
 
-            // NSEventTypeSystemDefined = 14, subtype = 8 (NX_SUBTYPE_AUX_CONTROL_BUTTONS)
             int keyFlags = (isDown ? 0x0A : 0x0B) << 8;
             nint data1 = (nxKeyType << 16) | keyFlags;
 
@@ -587,7 +641,7 @@ public sealed class MacInputService
         }
         catch
         {
-            // Ignore if AppKit isn't loaded in current environment
+            // Ignore
         }
     }
 
@@ -633,7 +687,6 @@ public sealed class MacInputService
             return candidate;
         }
 
-        // Check if candidate already lies inside any active display
         foreach (uint d in displays)
         {
             CGRect b = CGDisplayBounds(d);
@@ -644,7 +697,6 @@ public sealed class MacInputService
             }
         }
 
-        // Otherwise clamp to nearest display edge
         double minX = double.MaxValue, minY = double.MaxValue;
         double maxX = double.MinValue, maxY = double.MinValue;
         foreach (uint d in displays)

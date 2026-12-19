@@ -49,4 +49,4 @@ Write-Host ""
 Write-Host "[2/2] Paquete macOS ($Runtime) generado con éxito ($sizeMb MB):" -ForegroundColor Green
 Write-Host "      Carpeta lista para copiar a tu Mac: $outRoot" -ForegroundColor Cyan
 Write-Host "      En tu Mac abre Terminal dentro de esa carpeta y ejecuta:"
-Write-Host "      chmod +x MacControlServer scripts/*.sh install-autostart-mac.sh && ./MacControlServer" -ForegroundColor Yellow
+Write-Host "      chmod +x MacControlServer install-autostart-mac.sh && ./MacControlServer" -ForegroundColor Yellow

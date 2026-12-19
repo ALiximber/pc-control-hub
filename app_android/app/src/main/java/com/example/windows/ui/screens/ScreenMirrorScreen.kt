@@ -35,6 +35,8 @@ import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
@@ -126,6 +128,8 @@ fun ScreenMirrorScreen(
     isStreaming: Boolean,
     fps: Int,
     monitors: List<MonitorInfoItem>,
+    isPcAudioStreaming: Boolean,
+    onTogglePcAudio: () -> Unit,
     onStartStream: (monitorIndex: Int, preset: StreamQualityPreset) -> Unit,
     onAttachSurface: (Surface) -> Unit,
     onDetachSurface: () -> Unit,
@@ -710,6 +714,18 @@ fun ScreenMirrorScreen(
                                     selectedLabelColor = CyanAccent
                                 )
                             )
+
+                            IconButton(onClick = onTogglePcAudio) {
+                                Icon(
+                                    imageVector = if (isPcAudioStreaming) {
+                                        Icons.AutoMirrored.Filled.VolumeUp
+                                    } else {
+                                        Icons.AutoMirrored.Filled.VolumeOff
+                                    },
+                                    contentDescription = "Audio del PC en el celular",
+                                    tint = if (isPcAudioStreaming) CyanAccent else TextSecondary
+                                )
+                            }
 
                             IconButton(onClick = { showKeyboardBar = !showKeyboardBar }) {
                                 Icon(

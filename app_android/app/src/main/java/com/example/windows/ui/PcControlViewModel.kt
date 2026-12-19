@@ -6,6 +6,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.util.Patterns
 import android.view.Surface
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.unit.IntSize
@@ -20,8 +22,8 @@ import com.example.windows.model.ConnectionStatus
 import com.example.windows.model.DirectoryListingResponse
 import com.example.windows.model.DownloadTaskState
 import com.example.windows.model.InstalledAppItem
-import com.example.windows.model.MacroItem
 import com.example.windows.model.MonitorInfoItem
+import com.example.windows.model.QrPairingPayloadDto
 import com.example.windows.model.RemoteFileEntry
 import com.example.windows.model.SavedComputerProfile
 import com.example.windows.model.StreamQualityPreset
@@ -34,11 +36,24 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 
 class PcControlViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
     private val settingsStore = SettingsStore(application.applicationContext)
-    private val repository = PcControlRepository(viewModelScope)
+    private val repository = PcControlRepository(
+        scope = viewModelScope,
+        onTrustOnFirstUseFingerprint = { fp ->
+            viewModelScope.launch {
+                settingsStore.updatePinnedFingerprint(fp)
+            }
+        }
+    )
 
     val settings: StateFlow<ConnectionSettings> = settingsStore.settingsFlow.stateIn(
         scope = viewModelScope,
@@ -49,11 +64,10 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
     val connectionStatus: StateFlow<ConnectionStatus> = repository.connectionStatus
     val statusDetail: StateFlow<String> = repository.statusDetail
     val connectedHostname: StateFlow<String> = repository.connectedHostname
+    val isPairing: StateFlow<Boolean> = repository.isPairing
     val telemetry: StateFlow<TelemetryState> = repository.telemetry
     val volumeState: StateFlow<VolumeState> = repository.volumeState
     val remoteClipboard: StateFlow<String> = repository.remoteClipboard
-    val macros: StateFlow<List<MacroItem>> = repository.macros
-    val isLoadingMacros: StateFlow<Boolean> = repository.isLoadingMacros
 
     val installedApps: StateFlow<List<InstalledAppItem>> = repository.installedApps
     val isLoadingApps: StateFlow<Boolean> = repository.isLoadingApps
@@ -65,6 +79,13 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
     val streamEncoderLabel: StateFlow<String> = repository.streamEncoderLabel
     val isScreenStreaming: StateFlow<Boolean> = repository.isScreenStreaming
     val screenFps: StateFlow<Int> = repository.screenFps
+
+    val isPcAudioStreaming: StateFlow<Boolean> = repository.isPcAudioStreaming
+    val pcAudioStatus: StateFlow<String> = repository.pcAudioStatus
+
+    val isPhoneCameraStreaming: StateFlow<Boolean> = repository.isPhoneCameraStreaming
+    val isPhoneMicStreaming: StateFlow<Boolean> = repository.isPhoneMicStreaming
+    val phoneCameraMjpegUrl: StateFlow<String> = repository.phoneCameraMjpegUrl
 
     val uploadProgress: StateFlow<Float?> = repository.uploadProgress
     val uploadingFileName: StateFlow<String> = repository.uploadingFileName
@@ -78,22 +99,121 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         viewModelScope.launch {
+            settingsStore.getOrCreateDeviceId()
+        }
+
+        viewModelScope.launch {
             settingsStore.settingsFlow
-                .map { Triple(it.serverIp, it.serverPort, it.authToken) }
+                .map {
+                    listOf(
+                        it.serverIp,
+                        it.serverPort.toString(),
+                        it.authToken,
+                        it.useTls.toString(),
+                        it.certFingerprint
+                    )
+                }
                 .distinctUntilChanged()
-                .collect { (ip, port, token) ->
-                    if (ip.isNotBlank()) {
-                        repository.connect(
-                            ConnectionSettings(
-                                serverIp = ip,
-                                serverPort = port,
-                                authToken = token,
-                                trackpadSensitivity = settings.value.trackpadSensitivity
-                            ),
-                            forceReconnect = false
-                        )
+                .collect {
+                    val snap = settingsStore.readSnapshot()
+                    if (snap.serverIp.isNotBlank() && snap.authToken.isNotBlank()) {
+                        repository.connect(snap, forceReconnect = false)
                     }
                 }
+        }
+    }
+
+    private fun friendlyDeviceName(): String {
+        val manufacturer = Build.MANUFACTURER?.trim().orEmpty()
+        val model = Build.MODEL?.trim().orEmpty()
+        return if (model.startsWith(manufacturer, ignoreCase = true)) {
+            model.ifBlank { "Android" }
+        } else {
+            "$manufacturer $model".trim().ifBlank { "Android" }
+        }
+    }
+
+    // --- QR Pairing & Manual Device Approval ---
+    fun handleScannedQrCode(rawQrJson: String) {
+        val qrDto = runCatching {
+            json.decodeFromString<QrPairingPayloadDto>(rawQrJson)
+        }.getOrNull()
+
+        if (qrDto == null || qrDto.ips.isEmpty()) {
+            repository.emitEvent("Código QR no reconocido como servidor PC Control Hub")
+            return
+        }
+
+        viewModelScope.launch {
+            val deviceId = settingsStore.getOrCreateDeviceId()
+            val result = repository.pairWithQrPayload(
+                qrPayload = qrDto,
+                deviceId = deviceId,
+                deviceName = friendlyDeviceName()
+            )
+
+            result.fold(
+                onSuccess = { (reachableIp, pairResp) ->
+                    val hostName = pairResp.hostname.ifBlank { qrDto.name.ifBlank { reachableIp } }
+                    val pinnedFp = pairResp.certFingerprint.ifBlank { qrDto.fingerprint }
+                    val currentSens = settings.value.trackpadSensitivity
+
+                    settingsStore.saveConnectionSettings(
+                        ip = reachableIp,
+                        port = qrDto.port,
+                        token = pairResp.authToken,
+                        useTls = qrDto.tls,
+                        certFingerprint = pinnedFp,
+                        sensitivity = currentSens,
+                        profileName = hostName
+                    )
+
+                    val snap = settingsStore.readSnapshot()
+                    repository.connect(snap, forceReconnect = true)
+                    repository.emitEvent("Vinculado con éxito a $hostName")
+                },
+                onFailure = { err ->
+                    repository.emitEvent("Error al vincular QR: ${err.message ?: "fallo de red"}")
+                }
+            )
+        }
+    }
+
+    fun requestManualApproval(ipText: String, portText: String, useTls: Boolean) {
+        val cleanIp = ipText.trim()
+        val port = portText.trim().toIntOrNull()?.coerceIn(1, 65535) ?: 5050
+
+        viewModelScope.launch {
+            val deviceId = settingsStore.getOrCreateDeviceId()
+            val res = repository.requestManualDeviceApproval(
+                ip = cleanIp,
+                port = port,
+                useTls = useTls,
+                deviceId = deviceId,
+                deviceName = friendlyDeviceName()
+            )
+
+            res.fold(
+                onSuccess = { pairResp ->
+                    val hostName = pairResp.hostname.ifBlank { cleanIp }
+                    val currentSens = settings.value.trackpadSensitivity
+                    settingsStore.saveConnectionSettings(
+                        ip = cleanIp,
+                        port = port,
+                        token = pairResp.authToken,
+                        useTls = useTls,
+                        certFingerprint = pairResp.certFingerprint,
+                        sensitivity = currentSens,
+                        profileName = hostName
+                    )
+                    val snap = settingsStore.readSnapshot()
+                    repository.connect(snap, forceReconnect = true)
+                    repository.emitEvent("Acceso autorizado en $hostName")
+                },
+                onFailure = { err ->
+                    repository.emitEvent("Solicitud no aprobada: ${err.message ?: "sin respuesta"}")
+                }
+            )
         }
     }
 
@@ -101,30 +221,31 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
         ip: String,
         portText: String,
         token: String,
+        useTls: Boolean,
         sensitivity: Float,
         profileName: String? = null
     ) {
         val cleanIp = ip.trim()
         val port = portText.trim().toIntOrNull()?.coerceIn(1, 65535) ?: 5050
         val cleanToken = token.trim()
+        val keepFp = if (cleanIp == settings.value.serverIp && useTls == settings.value.useTls) {
+            settings.value.certFingerprint
+        } else {
+            ""
+        }
 
         viewModelScope.launch {
             settingsStore.saveConnectionSettings(
                 ip = cleanIp,
                 port = port,
                 token = cleanToken,
+                useTls = useTls,
+                certFingerprint = keepFp,
                 sensitivity = sensitivity,
                 profileName = profileName
             )
-            repository.connect(
-                ConnectionSettings(
-                    serverIp = cleanIp,
-                    serverPort = port,
-                    authToken = cleanToken,
-                    trackpadSensitivity = sensitivity
-                ),
-                forceReconnect = true
-            )
+            val snap = settingsStore.readSnapshot()
+            repository.connect(snap, forceReconnect = true)
         }
     }
 
@@ -135,17 +256,12 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
                 ip = profile.ip,
                 port = profile.port,
                 token = profile.token,
+                useTls = profile.useTls,
+                certFingerprint = profile.certFingerprint,
                 sensitivity = currentSens
             )
-            repository.connect(
-                ConnectionSettings(
-                    serverIp = profile.ip,
-                    serverPort = profile.port,
-                    authToken = profile.token,
-                    trackpadSensitivity = currentSens
-                ),
-                forceReconnect = true
-            )
+            val snap = settingsStore.readSnapshot()
+            repository.connect(snap, forceReconnect = true)
         }
     }
 
@@ -162,6 +278,21 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setBiometricLockEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setBiometricLockEnabled(enabled)
+            repository.emitEvent(
+                if (enabled) "Bloqueo biométrico activado" else "Bloqueo biométrico desactivado"
+            )
+        }
+    }
+
+    fun setHardwareVolumeControlEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setHardwareVolumeControlEnabled(enabled)
+        }
+    }
+
     fun reconnectNow() {
         repository.connect(settings.value, forceReconnect = true)
     }
@@ -171,7 +302,8 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
             val result = repository.checkHealthExplicit()
             result.fold(
                 onSuccess = { dto ->
-                    repository.emitEvent("Servidor activo: ${dto.hostname} (v${dto.version})")
+                    val sec = if (dto.tlsEnabled) "HTTPS/TLS" else "HTTP"
+                    repository.emitEvent("Servidor activo ($sec): ${dto.hostname} (v${dto.version})")
                 },
                 onFailure = { err ->
                     repository.emitEvent("Fallo de verificación: ${err.message ?: "Inaccesible"}")
@@ -180,7 +312,7 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // --- Trackpad & Keyboard ---
+    // --- Trackpad, Full Keyboard & Virtual Gamepad ---
     fun onTrackpadMove(rawDx: Float, rawDy: Float) {
         val mult = settings.value.trackpadSensitivity
         repository.sendMouseMove(
@@ -205,6 +337,31 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun sendKeyCombo(vararg keys: String) {
         repository.sendKeyCombo(keys.toList())
+    }
+
+    // --- Phone Webcam & Microphone (Android -> PC) ---
+    fun startPhoneCameraStream(width: Int, height: Int, fps: Int, facing: String) {
+        repository.startPhoneCameraUpload(width, height, fps, facing)
+    }
+
+    fun sendPhoneCameraFrame(jpegBytes: ByteArray) {
+        repository.sendPhoneCameraFrame(jpegBytes)
+    }
+
+    fun stopPhoneCameraStream() {
+        repository.stopPhoneCameraUpload()
+    }
+
+    fun startPhoneMicStream(sampleRate: Int, channels: Int) {
+        repository.startPhoneMicUpload(sampleRate, channels)
+    }
+
+    fun sendPhoneMicChunk(pcmBytes: ByteArray) {
+        repository.sendPhoneMicChunk(pcmBytes)
+    }
+
+    fun stopPhoneMicStream() {
+        repository.stopPhoneMicUpload()
     }
 
     // --- Screen Mirror & Direct Touch ---
@@ -286,9 +443,21 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
-    // --- Media & Power ---
+    // --- Media, Live PC Audio & Power ---
+    fun togglePcAudioStream() {
+        repository.togglePcAudioStream()
+    }
+
     fun setVolume(level: Int) {
         repository.sendVolumeSet(level)
+    }
+
+    fun adjustPcVolumeFromHardwareButton(delta: Int): Boolean {
+        if (!settings.value.hardwareVolumeControlEnabled) return false
+        if (isPcAudioStreaming.value) return false // Let phone adjust its own speaker volume while streaming PC audio!
+        if (connectionStatus.value != ConnectionStatus.CONNECTED) return false
+        repository.adjustVolumeByDelta(delta)
+        return true
     }
 
     fun sendMediaAction(action: String) {
@@ -299,17 +468,7 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
         repository.sendPowerAction(action)
     }
 
-    // --- Macros & Installed Windows Apps ---
-    fun reloadMacros() {
-        viewModelScope.launch {
-            repository.refreshMacros(silent = false)
-        }
-    }
-
-    fun triggerMacro(macroId: String) {
-        repository.runMacro(macroId)
-    }
-
+    // --- Installed PC/Mac Apps ---
     fun loadInstalledAppsIfNeeded() {
         if (installedApps.value.isEmpty() && !isLoadingApps.value) {
             viewModelScope.launch {
@@ -334,7 +493,61 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // --- Clipboard & Upload ---
+    // --- Clipboard, Open URL & Share Intent Handling ---
+    fun openUrlOnPc(url: String) {
+        viewModelScope.launch {
+            val res = repository.openUrlOnPc(url)
+            res.fold(
+                onSuccess = { dto -> repository.emitEvent(dto.message) },
+                onFailure = { err -> repository.emitEvent("No se pudo abrir el enlace: ${err.message}") }
+            )
+        }
+    }
+
+    fun handleIncomingShareText(sharedText: String) {
+        val trimmed = sharedText.trim()
+        if (trimmed.isEmpty()) return
+
+        // Extract first HTTP/HTTPS URL if user shared a page from Chrome / YouTube / X / etc.
+        val matcher = Patterns.WEB_URL.matcher(trimmed)
+        var extractedUrl: String? = null
+        while (matcher.find()) {
+            val candidate = matcher.group()
+            if (candidate.startsWith("http://", ignoreCase = true) ||
+                candidate.startsWith("https://", ignoreCase = true)
+            ) {
+                extractedUrl = candidate
+                break
+            }
+        }
+
+        if (extractedUrl != null) {
+            openUrlOnPc(extractedUrl)
+        } else {
+            sendCustomClipboardTextToPc(trimmed)
+        }
+    }
+
+    fun handleIncomingShareFiles(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val appCtx = context.applicationContext
+        viewModelScope.launch {
+            var okCount = 0
+            for (uri in uris) {
+                val res = repository.uploadFileToPc(appCtx.contentResolver, uri)
+                if (res.isSuccess) okCount++
+            }
+            if (okCount > 0) {
+                repository.emitEvent(
+                    if (uris.size == 1) "Archivo compartido enviado al PC"
+                    else "$okCount/${uris.size} archivos compartidos enviados al PC"
+                )
+            } else {
+                repository.emitEvent("No se pudieron enviar los archivos compartidos. Verifica tu conexión al PC.")
+            }
+        }
+    }
+
     fun sendPhoneClipboardToPc(context: Context) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         if (clipboard == null) {
@@ -479,6 +692,9 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         repository.stopScreenStream()
+        repository.stopPcAudioStream()
+        repository.stopPhoneCameraUpload()
+        repository.stopPhoneMicUpload()
         repository.disconnect("App cerrada")
         super.onCleared()
     }

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Compila y empaqueta PC Control Hub en un ejecutable único autónomo (.exe) para Windows 10 Pro x64.
+    Compila y empaqueta PC Control Hub v2.0 en un ejecutable único autónomo (.exe) para Windows 10 Pro x64.
 #>
 param(
     [string]$OutputDir = "publish"
@@ -13,27 +13,20 @@ Set-Location $scriptDir
 
 $targetPath = Join-Path $scriptDir $OutputDir
 
-# Detener instancia activa si se está ejecutando desde publish/ para evitar bloqueo de archivo
 $wasRunning = $false
 $runningProcs = Get-Process -Name "PcControlServer" -ErrorAction SilentlyContinue
 if ($runningProcs) {
     $wasRunning = $true
     Write-Host "[INFO] Cerrando instancia activa de PcControlServer para actualizar el ejecutable..." -ForegroundColor Yellow
     $runningProcs | Stop-Process -Force
-    Start-Sleep -Milliseconds 600
+    $runningProcs | Wait-Process -Timeout 8 -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 900
 }
 
-# Preservar config.json y macros.json personalizados si ya existían en publish/
 $savedConfig = $null
-$savedMacros = $null
 $existingConfigPath = Join-Path $targetPath "config.json"
-$existingMacrosPath = Join-Path $targetPath "macros.json"
-
 if (Test-Path $existingConfigPath) {
     $savedConfig = Get-Content $existingConfigPath -Raw
-}
-if (Test-Path $existingMacrosPath) {
-    $savedMacros = Get-Content $existingMacrosPath -Raw
 }
 
 if (-not (Test-Path $targetPath)) {
@@ -43,9 +36,13 @@ if (-not (Test-Path $targetPath)) {
     if (Test-Path $oldExe) {
         Remove-Item -Path $oldExe -Force
     }
+    $legacyMacros = Join-Path $targetPath "macros.json"
+    if (Test-Path $legacyMacros) {
+        Remove-Item -Path $legacyMacros -Force
+    }
 }
 
-Write-Host "[1/2] Publicando PcControlServer (win-x64, self-contained, single-file)..." -ForegroundColor Cyan
+Write-Host "[1/2] Publicando PcControlServer v2.0 (win-x64, self-contained, single-file)..." -ForegroundColor Cyan
 
 $dotnetCmd = "dotnet"
 $sdks = & dotnet --list-sdks 2>$null
@@ -68,15 +65,23 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-# Restaurar config/macros previos garantizando retrocompatibilidad con nuevas propiedades
 if ($savedConfig) {
     try {
         $parsedOld = $savedConfig | ConvertFrom-Json
+        if ($null -eq $parsedOld.PSObject.Properties["useTls"]) {
+            $parsedOld | Add-Member -NotePropertyName "useTls" -NotePropertyValue $true
+        }
+        if ($null -eq $parsedOld.PSObject.Properties["requireDeviceApproval"]) {
+            $parsedOld | Add-Member -NotePropertyName "requireDeviceApproval" -NotePropertyValue $true
+        }
         if ($null -eq $parsedOld.PSObject.Properties["allowAllDrives"]) {
             $parsedOld | Add-Member -NotePropertyName "allowAllDrives" -NotePropertyValue $true
         }
         if ($null -eq $parsedOld.PSObject.Properties["allowedBrowseRoots"]) {
             $parsedOld | Add-Member -NotePropertyName "allowedBrowseRoots" -NotePropertyValue @()
+        }
+        if ($parsedOld.authToken -eq "pccontrol-s21-secret-2026") {
+            $parsedOld.authToken = ""
         }
         $parsedOld | ConvertTo-Json -Depth 5 | Set-Content -Path $existingConfigPath -Encoding UTF8
     }
@@ -85,11 +90,6 @@ if ($savedConfig) {
     }
 }
 
-if ($savedMacros) {
-    Set-Content -Path $existingMacrosPath -Value $savedMacros -Encoding UTF8
-}
-
-# Recrear lanzador rápido de firewall en publish/
 $batLauncherPath = Join-Path $targetPath "configurar-red-y-firewall.bat"
 "@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"%~dp0..\setup-firewall.ps1`"`r`n" | Set-Content -Path $batLauncherPath -Encoding ASCII
 
@@ -101,7 +101,10 @@ if (-not (Test-Path $exePath)) {
 
 if ($wasRunning) {
     Write-Host "[INFO] Reiniciando PcControlServer actualizado en segundo plano..." -ForegroundColor Cyan
-    Start-Process -FilePath $exePath -WorkingDirectory $targetPath
+    Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+        CommandLine = "`"$exePath`""
+        CurrentDirectory = $targetPath
+    } | Out-Null
 }
 
 $sizeMb = [Math]::Round((Get-Item $exePath).Length / 1MB, 2)
@@ -109,4 +112,3 @@ Write-Host ""
 Write-Host "[2/2] Publicación completada con éxito." -ForegroundColor Green
 Write-Host "      Ejecutable : $exePath ($sizeMb MB)"
 Write-Host "      Config     : $existingConfigPath"
-Write-Host "      Macros     : $existingMacrosPath"

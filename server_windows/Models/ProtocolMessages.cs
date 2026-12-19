@@ -47,21 +47,6 @@ public sealed class ClipboardUpdateMessage
     public string Text { get; init; } = string.Empty;
 }
 
-public sealed class MacroResultMessage
-{
-    [JsonPropertyName("type")]
-    public string Type => "macro_result";
-
-    [JsonPropertyName("macroId")]
-    public string MacroId { get; init; } = string.Empty;
-
-    [JsonPropertyName("success")]
-    public bool Success { get; init; }
-
-    [JsonPropertyName("message")]
-    public string Message { get; init; } = string.Empty;
-}
-
 public sealed class WsErrorMessage
 {
     [JsonPropertyName("type")]
@@ -83,49 +68,148 @@ public sealed class HealthResponse
     public string Hostname { get; init; } = Environment.MachineName;
 
     [JsonPropertyName("version")]
-    public string Version { get; init; } = "1.2.0";
+    public string Version { get; init; } = "2.0.0";
 
     [JsonPropertyName("uptimeSeconds")]
     public long UptimeSeconds { get; init; }
+
+    [JsonPropertyName("tlsEnabled")]
+    public bool TlsEnabled { get; init; }
 }
 
-public sealed class MacroDefinition
+public sealed class QrPairingPayload
 {
-    [JsonPropertyName("id")]
-    public string Id { get; set; } = string.Empty;
+    [JsonPropertyName("v")]
+    public int Version { get; init; } = 2;
 
-    [JsonPropertyName("label")]
-    public string Label { get; set; } = string.Empty;
+    [JsonPropertyName("name")]
+    public string Name { get; init; } = Environment.MachineName;
 
-    [JsonPropertyName("icon")]
-    public string Icon { get; set; } = "bolt";
+    [JsonPropertyName("ips")]
+    public IReadOnlyList<string> Ips { get; init; } = [];
 
-    [JsonPropertyName("colorHex")]
-    public string ColorHex { get; set; } = "#00E5FF";
+    [JsonPropertyName("port")]
+    public int Port { get; init; }
 
-    [JsonPropertyName("command")]
-    public string Command { get; set; } = string.Empty;
+    [JsonPropertyName("tls")]
+    public bool Tls { get; init; }
 
-    [JsonPropertyName("arguments")]
-    public string Arguments { get; set; } = string.Empty;
+    [JsonPropertyName("fp")]
+    public string Fingerprint { get; init; } = string.Empty;
 
-    [JsonPropertyName("workingDirectory")]
-    public string WorkingDirectory { get; set; } = string.Empty;
+    [JsonPropertyName("code")]
+    public string Code { get; init; } = string.Empty;
 }
 
-public sealed class MacroPublicDto
+public sealed class PairRequestDto
 {
-    [JsonPropertyName("id")]
-    public string Id { get; init; } = string.Empty;
+    [JsonPropertyName("deviceId")]
+    public string DeviceId { get; set; } = string.Empty;
 
-    [JsonPropertyName("label")]
-    public string Label { get; init; } = string.Empty;
+    [JsonPropertyName("deviceName")]
+    public string DeviceName { get; set; } = string.Empty;
 
-    [JsonPropertyName("icon")]
-    public string Icon { get; init; } = string.Empty;
+    [JsonPropertyName("pairCode")]
+    public string PairCode { get; set; } = string.Empty;
+}
 
-    [JsonPropertyName("colorHex")]
-    public string ColorHex { get; init; } = string.Empty;
+public sealed class PairResponseDto
+{
+    [JsonPropertyName("approved")]
+    public bool Approved { get; init; }
+
+    [JsonPropertyName("hostname")]
+    public string Hostname { get; init; } = Environment.MachineName;
+
+    [JsonPropertyName("authToken")]
+    public string AuthToken { get; init; } = string.Empty;
+
+    [JsonPropertyName("certFingerprint")]
+    public string CertFingerprint { get; init; } = string.Empty;
+
+    [JsonPropertyName("message")]
+    public string Message { get; init; } = string.Empty;
+}
+
+public sealed class TrustedDeviceRecord
+{
+    [JsonPropertyName("deviceId")]
+    public string DeviceId { get; set; } = string.Empty;
+
+    [JsonPropertyName("deviceName")]
+    public string DeviceName { get; set; } = string.Empty;
+
+    [JsonPropertyName("token")]
+    public string Token { get; set; } = string.Empty;
+
+    [JsonPropertyName("approvedAtUtc")]
+    public DateTime ApprovedAtUtc { get; set; } = DateTime.UtcNow;
+
+    [JsonPropertyName("lastSeenUtc")]
+    public DateTime LastSeenUtc { get; set; } = DateTime.UtcNow;
+}
+
+public sealed class QuickActionRequest
+{
+    [JsonPropertyName("action")]
+    public string Action { get; set; } = string.Empty;
+}
+
+public sealed class QuickActionResponse
+{
+    [JsonPropertyName("success")]
+    public bool Success { get; init; }
+
+    [JsonPropertyName("action")]
+    public string Action { get; init; } = string.Empty;
+
+    [JsonPropertyName("volumeLevel")]
+    public int VolumeLevel { get; init; }
+
+    [JsonPropertyName("isMuted")]
+    public bool IsMuted { get; init; }
+
+    [JsonPropertyName("message")]
+    public string Message { get; init; } = string.Empty;
+}
+
+public sealed class OpenUrlRequest
+{
+    [JsonPropertyName("url")]
+    public string Url { get; set; } = string.Empty;
+}
+
+public sealed class OpenUrlResponse
+{
+    [JsonPropertyName("success")]
+    public bool Success { get; init; }
+
+    [JsonPropertyName("message")]
+    public string Message { get; init; } = string.Empty;
+}
+
+public sealed class AudioStreamInitMessage
+{
+    [JsonPropertyName("type")]
+    public string Type => "audio_init";
+
+    [JsonPropertyName("sampleRate")]
+    public int SampleRate { get; init; }
+
+    [JsonPropertyName("channels")]
+    public int Channels { get; init; }
+
+    [JsonPropertyName("bitsPerSample")]
+    public int BitsPerSample { get; init; } = 16;
+
+    [JsonPropertyName("encoding")]
+    public string Encoding { get; init; } = "pcm_s16le";
+
+    [JsonPropertyName("supported")]
+    public bool Supported { get; init; } = true;
+
+    [JsonPropertyName("message")]
+    public string Message { get; init; } = string.Empty;
 }
 
 public sealed class ClipboardPayload

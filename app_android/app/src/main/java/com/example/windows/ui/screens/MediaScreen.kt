@@ -18,12 +18,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -57,6 +59,8 @@ import com.example.windows.model.VolumeState
 import com.example.windows.ui.theme.AmberWarn
 import com.example.windows.ui.theme.CoralDanger
 import com.example.windows.ui.theme.CyanAccent
+import com.example.windows.ui.theme.CyanDim
+import com.example.windows.ui.theme.EmeraldOnline
 import com.example.windows.ui.theme.SlateBorder
 import com.example.windows.ui.theme.SlateSurface
 import com.example.windows.ui.theme.SlateSurfaceHigh
@@ -73,6 +77,9 @@ private data class PendingPowerConfirmation(
 @Composable
 fun MediaScreen(
     volumeState: VolumeState,
+    isPcAudioStreaming: Boolean,
+    pcAudioStatus: String,
+    onTogglePcAudioStream: () -> Unit,
     onVolumeChange: (Int) -> Unit,
     onMediaAction: (String) -> Unit,
     onPowerAction: (String) -> Unit
@@ -130,7 +137,95 @@ fun MediaScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Tarjeta de Volumen Maestro de Windows 10
+        // Tarjeta Nueva: Escuchar el Audio del PC en el Celular (WASAPI Loopback -> Android AudioTrack)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = SlateSurface),
+            border = BorderStroke(
+                1.5.dp,
+                if (isPcAudioStreaming) EmeraldOnline else CyanAccent.copy(alpha = 0.45f)
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Headphones,
+                            contentDescription = null,
+                            tint = if (isPcAudioStreaming) EmeraldOnline else CyanAccent,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Audio del PC en tu Celular",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = pcAudioStatus,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isPcAudioStreaming) EmeraldOnline else TextSecondary
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onTogglePcAudioStream()
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isPcAudioStreaming) {
+                            CoralDanger.copy(alpha = 0.2f)
+                        } else {
+                            CyanDim
+                        },
+                        contentColor = if (isPcAudioStreaming) CoralDanger else CyanAccent
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isPcAudioStreaming) CoralDanger else CyanAccent
+                    )
+                ) {
+                    Icon(
+                        imageVector = if (isPcAudioStreaming) {
+                            Icons.Default.StopCircle
+                        } else {
+                            Icons.Default.Headphones
+                        },
+                        contentDescription = null
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isPcAudioStreaming) {
+                            "Detener Audio en el Celular"
+                        } else {
+                            "Escuchar Audio del PC Aquí"
+                        },
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
+        // Tarjeta de Volumen Maestro de Windows / Mac
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
@@ -145,11 +240,12 @@ fun MediaScreen(
                 ) {
                     Column {
                         Text(
-                            text = "Volumen Maestro Windows",
-                            style = MaterialTheme.typography.titleMedium
+                            text = "Volumen Maestro del PC",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (volumeState.isMuted) "Silenciado" else "Audio sincronizado en tiempo real",
+                            text = if (volumeState.isMuted) "Silenciado" else "También puedes usar los botones físicos de volumen",
                             style = MaterialTheme.typography.labelMedium,
                             color = if (volumeState.isMuted) CoralDanger else TextSecondary
                         )
@@ -224,6 +320,7 @@ fun MediaScreen(
                 Text(
                     text = "Reproducción Multimedia",
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
                     modifier = Modifier.align(Alignment.Start)
                 )
                 Spacer(modifier = Modifier.height(16.dp))
@@ -290,8 +387,9 @@ fun MediaScreen(
 
         // Tarjetas de Energía y Sesión
         Text(
-            text = "Sesión y Energía Windows 10",
-            style = MaterialTheme.typography.titleMedium
+            text = "Sesión y Energía",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
         )
 
         Row(
@@ -301,7 +399,7 @@ fun MediaScreen(
             PowerActionCard(
                 modifier = Modifier.weight(1f),
                 title = "Bloquear",
-                subtitle = "LockWorkStation",
+                subtitle = "Bloqueo inmediato",
                 icon = Icons.Default.Lock,
                 accentColor = CyanAccent,
                 onClick = {
@@ -319,8 +417,8 @@ fun MediaScreen(
                 onClick = {
                     pendingPower = PendingPowerConfirmation(
                         action = "sleep",
-                        title = "¿Suspender Windows 10?",
-                        description = "El PC entrará inmediatamente en estado de suspensión y se pausará la conexión LAN.",
+                        title = "¿Suspender el PC?",
+                        description = "El equipo entrará inmediatamente en estado de suspensión.",
                         accent = AmberWarn
                     )
                 }
@@ -341,7 +439,7 @@ fun MediaScreen(
                     pendingPower = PendingPowerConfirmation(
                         action = "restart",
                         title = "¿Reiniciar el PC?",
-                        description = "Windows cerrará todas las aplicaciones abiertas y reiniciará el sistema inmediatamente.",
+                        description = "Cerrará las aplicaciones abiertas y reiniciará el sistema.",
                         accent = AmberWarn
                     )
                 }
@@ -357,7 +455,7 @@ fun MediaScreen(
                     pendingPower = PendingPowerConfirmation(
                         action = "shutdown",
                         title = "¿Apagar el PC?",
-                        description = "Se ejecutará el apagado inmediato de Windows 10 Pro. Asegúrate de haber guardado tu trabajo.",
+                        description = "Se ejecutará el apagado inmediato del sistema. Asegúrate de haber guardado tu trabajo.",
                         accent = CoralDanger
                     )
                 }
