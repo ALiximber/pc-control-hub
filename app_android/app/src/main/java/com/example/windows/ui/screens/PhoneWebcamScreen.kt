@@ -3,10 +3,7 @@ package com.example.windows.ui.screens
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.ImageFormat
-import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.YuvImage
 import android.util.Size
@@ -98,7 +95,7 @@ import com.example.windows.ui.theme.TextSecondary
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicInteger
 
 @Composable
 fun PhoneWebcamScreen(
@@ -106,6 +103,7 @@ fun PhoneWebcamScreen(
     isMicStreaming: Boolean,
     mjpegUrl: String,
     onStartCameraStream: (width: Int, height: Int, fps: Int, facing: String) -> Unit,
+    onUpdateCameraMetadata: (width: Int, height: Int, facing: String, rotation: Int) -> Unit,
     onSendCameraFrame: (ByteArray) -> Unit,
     onStopCameraStream: () -> Unit,
     onStartMicStream: (sampleRate: Int, channels: Int) -> Unit,
@@ -157,12 +155,16 @@ fun PhoneWebcamScreen(
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
 
     val streamingFlag = remember { AtomicBoolean(false) }
-    val lastSentFrameMs = remember { AtomicLong(0L) }
+    val lastSentRotation = remember { AtomicInteger(-1) }
     val micStreamer = remember { PhoneMicStreamer(scope) }
     val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
 
+    // Reusable zero-allocation frame encoder buffers on the single CameraX analysis thread
+    val frameEncoder = remember { FastYuvJpegEncoder() }
+
     fun stopAllStreaming() {
         streamingFlag.set(false)
+        lastSentRotation.set(-1)
         isStreamingActive = false
         sentFps = 0
         micLevel = 0f
@@ -176,6 +178,7 @@ fun PhoneWebcamScreen(
         val targetH = if (isHd720p) 720 else 480
         val facing = if (useFrontCamera) "front" else "back"
 
+        lastSentRotation.set(-1)
         onStartCameraStream(targetW, targetH, 30, facing)
         streamingFlag.set(true)
         isStreamingActive = true
@@ -259,7 +262,7 @@ fun PhoneWebcamScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "Concede acceso a la cámara y al micrófono para usar tu Galaxy S25+ como webcam de tu PC Windows.",
+                        text = "Concede acceso a la cámara y al micrófono para usar tu celular como cámara virtual de tu PC Windows.",
                         textAlign = TextAlign.Center,
                         color = TextSecondary
                     )
@@ -275,7 +278,6 @@ fun PhoneWebcamScreen(
                 }
             }
         } else {
-            // Vista previa de cámara + análisis continuo en vivo
             var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
 
             AndroidView(
@@ -291,6 +293,8 @@ fun PhoneWebcamScreen(
 
             LaunchedEffect(previewViewRef, useFrontCamera, isHd720p) {
                 val pv = previewViewRef ?: return@LaunchedEffect
+                lastSentRotation.set(-1)
+
                 val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
                 cameraProviderFuture.addListener({
                     val provider = runCatching { cameraProviderFuture.get() }.getOrNull()
@@ -322,28 +326,29 @@ fun PhoneWebcamScreen(
                         .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                         .build()
 
+                    val facingStr = if (useFrontCamera) "front" else "back"
+                    val jpegQuality = if (isHd720p) 62 else 68
                     var fpsCount = 0
                     var fpsWindowStart = System.currentTimeMillis()
 
                     analysis.setAnalyzer(analysisExecutor) { imageProxy ->
                         try {
                             if (streamingFlag.get()) {
-                                val now = System.currentTimeMillis()
-                                // Cap ~30 FPS (33 ms interval) for ultra-smooth low-latency LAN streaming
-                                if (now - lastSentFrameMs.get() >= 32L) {
-                                    lastSentFrameMs.set(now)
-                                    val jpeg = imageProxyToRotatedJpeg(
-                                        image = imageProxy,
-                                        quality = if (isHd720p) 68 else 74
-                                    )
-                                    if (jpeg != null && jpeg.isNotEmpty()) {
-                                        onSendCameraFrame(jpeg)
-                                        fpsCount++
-                                        if (now - fpsWindowStart >= 1000L) {
-                                            sentFps = fpsCount
-                                            fpsCount = 0
-                                            fpsWindowStart = now
-                                        }
+                                val rot = imageProxy.imageInfo.rotationDegrees
+                                if (lastSentRotation.getAndSet(rot) != rot) {
+                                    onUpdateCameraMetadata(imageProxy.width, imageProxy.height, facingStr, rot)
+                                }
+
+                                // Single-pass fast NV21 -> JPEG encode (zero Bitmap decode/re-encode delay!)
+                                val jpeg = frameEncoder.encodeSinglePassJpeg(imageProxy, jpegQuality)
+                                if (jpeg != null && jpeg.isNotEmpty()) {
+                                    onSendCameraFrame(jpeg)
+                                    fpsCount++
+                                    val now = System.currentTimeMillis()
+                                    if (now - fpsWindowStart >= 1000L) {
+                                        sentFps = fpsCount
+                                        fpsCount = 0
+                                        fpsWindowStart = now
                                     }
                                 }
                             }
@@ -400,7 +405,7 @@ fun PhoneWebcamScreen(
                         text = if (isCameraStreaming) {
                             "EN VIVO • $sentFps FPS" + if (isMicStreaming) " • MIC" else ""
                         } else {
-                            "Webcam PC lista"
+                            "Cámara Virtual PC lista"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
@@ -447,7 +452,7 @@ fun PhoneWebcamScreen(
             }
         }
 
-        // Panel Inferior Flotante: Nivel de Micrófono + Botones Cámara/Mic/Flash/Transmitir
+        // Panel Inferior Flotante
         Surface(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -462,13 +467,15 @@ fun PhoneWebcamScreen(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                if (mjpegUrl.isNotBlank() && isCameraStreaming) {
-                    Text(
-                        text = "Transmitiendo a tu PC (OBS/VLC: $mjpegUrl)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = CyanAccent
-                    )
-                }
+                Text(
+                    text = if (isCameraStreaming) {
+                        "Activa como 'PC Control Hub Camera' en segundo plano (sin ventana en PC)"
+                    } else {
+                        "Aparece como cámara real 'PC Control Hub Camera' en Chrome, Meet, Zoom, Discord y OBS"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isCameraStreaming) EmeraldOnline else CyanAccent
+                )
 
                 // Medidor de nivel de micrófono en tiempo real
                 Row(
@@ -578,79 +585,123 @@ fun PhoneWebcamScreen(
     }
 }
 
-private fun imageProxyToRotatedJpeg(image: ImageProxy, quality: Int): ByteArray? {
-    return try {
-        val nv21 = yuv420888ToNv21(image) ?: return null
-        val yuvImage = YuvImage(nv21, ImageFormat.NV21, image.width, image.height, null)
-        val rawJpegOut = ByteArrayOutputStream(64 * 1024)
-        yuvImage.compressToJpeg(Rect(0, 0, image.width, image.height), quality, rawJpegOut)
-        val rawBytes = rawJpegOut.toByteArray()
+/**
+ * Codificador NV21 -> JPEG de una sola pasada con búferes reutilizables (sin decodificar ni rotar Bitmap en Android).
+ * La rotación se envía como metadato para que el servidor Windows la ejecute en < 1 ms al decodificar para DirectShow.
+ */
+private class FastYuvJpegEncoder {
+    private var nv21Buffer: ByteArray = ByteArray(0)
+    private var rowTemp: ByteArray = ByteArray(0)
+    private val jpegOut = ByteArrayOutputStream(64 * 1024)
 
-        val rotation = image.imageInfo.rotationDegrees
-        if (rotation == 0) {
-            return rawBytes
-        }
+    fun encodeSinglePassJpeg(image: ImageProxy, quality: Int): ByteArray? {
+        return try {
+            val planes = image.planes
+            if (planes.size < 3) return null
 
-        val srcBmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return rawBytes
-        val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-        val rotated = Bitmap.createBitmap(srcBmp, 0, 0, srcBmp.width, srcBmp.height, matrix, false)
-        srcBmp.recycle()
-
-        val rotatedOut = ByteArrayOutputStream(64 * 1024)
-        rotated.compress(Bitmap.CompressFormat.JPEG, quality, rotatedOut)
-        rotated.recycle()
-        rotatedOut.toByteArray()
-    } catch (_: Exception) {
-        null
-    }
-}
-
-private fun yuv420888ToNv21(image: ImageProxy): ByteArray? {
-    val planes = image.planes
-    if (planes.size < 3) return null
-
-    val width = image.width
-    val height = image.height
-    val ySize = width * height
-    val uvSize = ySize / 2
-    val nv21 = ByteArray(ySize + uvSize)
-
-    // Copy Y plane
-    val yBuffer = planes[0].buffer
-    val yRowStride = planes[0].rowStride
-    val yPixelStride = planes[0].pixelStride
-    var pos = 0
-    if (yRowStride == width && yPixelStride == 1) {
-        yBuffer.rewind()
-        yBuffer.get(nv21, 0, ySize)
-        pos = ySize
-    } else {
-        for (row in 0 until height) {
-            val rowOffset = row * yRowStride
-            for (col in 0 until width) {
-                nv21[pos++] = yBuffer.get(rowOffset + col * yPixelStride)
+            val width = image.width
+            val height = image.height
+            val ySize = width * height
+            val neededSize = ySize + (ySize / 2)
+            if (nv21Buffer.size != neededSize) {
+                nv21Buffer = ByteArray(neededSize)
             }
+
+            // 1. Copy Y plane with bulk row transfers
+            val yPlane = planes[0]
+            val yBuf = yPlane.buffer
+            val yRowStride = yPlane.rowStride
+            val yPixelStride = yPlane.pixelStride
+            var pos = 0
+
+            if (yPixelStride == 1) {
+                if (yRowStride == width) {
+                    yBuf.position(0)
+                    yBuf.get(nv21Buffer, 0, ySize)
+                    pos = ySize
+                } else {
+                    for (row in 0 until height) {
+                        yBuf.position(row * yRowStride)
+                        yBuf.get(nv21Buffer, pos, width)
+                        pos += width
+                    }
+                }
+            } else {
+                for (row in 0 until height) {
+                    val rowOff = row * yRowStride
+                    for (col in 0 until width) {
+                        nv21Buffer[pos++] = yBuf.get(rowOff + col * yPixelStride)
+                    }
+                }
+            }
+
+            // 2. Copy VU interleaved chroma plane (bulk fast path for semi-planar NV21 on Snapdragon/Exynos)
+            val uPlane = planes[1]
+            val vPlane = planes[2]
+            val uBuf = uPlane.buffer
+            val vBuf = vPlane.buffer
+            val uRowStride = uPlane.rowStride
+            val vRowStride = vPlane.rowStride
+            val uPixelStride = uPlane.pixelStride
+            val vPixelStride = vPlane.pixelStride
+            val chromaH = height / 2
+            val chromaW = width / 2
+
+            if (vPixelStride == 2 && uPixelStride == 2 && vRowStride == uRowStride) {
+                // Fast row-by-row copy: read V and U buffers into temporary byte rows once
+                if (rowTemp.size < vRowStride) {
+                    rowTemp = ByteArray(vRowStride)
+                }
+                val vLimit = vBuf.limit()
+                val uLimit = uBuf.limit()
+                val rowBytes = (chromaW - 1) * 2 + 1
+                for (row in 0 until chromaH) {
+                    val vOff = row * vRowStride
+                    val uOff = row * uRowStride
+                    if (vOff + rowBytes <= vLimit && uOff + rowBytes <= uLimit) {
+                        vBuf.position(vOff)
+                        vBuf.get(rowTemp, 0, rowBytes)
+                        var dst = pos
+                        var c = 0
+                        while (c < rowBytes) {
+                            nv21Buffer[dst] = rowTemp[c]
+                            dst += 2
+                            c += 2
+                        }
+                        uBuf.position(uOff)
+                        uBuf.get(rowTemp, 0, rowBytes)
+                        dst = pos + 1
+                        c = 0
+                        while (c < rowBytes) {
+                            nv21Buffer[dst] = rowTemp[c]
+                            dst += 2
+                            c += 2
+                        }
+                        pos += chromaW * 2
+                    } else {
+                        for (col in 0 until chromaW) {
+                            nv21Buffer[pos++] = vBuf.get(vOff + col * 2)
+                            nv21Buffer[pos++] = uBuf.get(uOff + col * 2)
+                        }
+                    }
+                }
+            } else {
+                for (row in 0 until chromaH) {
+                    val uOff = row * uRowStride
+                    val vOff = row * vRowStride
+                    for (col in 0 until chromaW) {
+                        nv21Buffer[pos++] = vBuf.get(vOff + col * vPixelStride)
+                        nv21Buffer[pos++] = uBuf.get(uOff + col * uPixelStride)
+                    }
+                }
+            }
+
+            jpegOut.reset()
+            val yuvImage = YuvImage(nv21Buffer, ImageFormat.NV21, width, height, null)
+            yuvImage.compressToJpeg(Rect(0, 0, width, height), quality, jpegOut)
+            jpegOut.toByteArray()
+        } catch (_: Exception) {
+            null
         }
     }
-
-    // Interleave V and U planes into NV21 (VU VU...)
-    val uBuffer = planes[1].buffer
-    val vBuffer = planes[2].buffer
-    val uRowStride = planes[1].rowStride
-    val uPixelStride = planes[1].pixelStride
-    val vRowStride = planes[2].rowStride
-    val vPixelStride = planes[2].pixelStride
-
-    val chromaHeight = height / 2
-    val chromaWidth = width / 2
-    for (row in 0 until chromaHeight) {
-        val uRowOff = row * uRowStride
-        val vRowOff = row * vRowStride
-        for (col in 0 until chromaWidth) {
-            nv21[pos++] = vBuffer.get(vRowOff + col * vPixelStride)
-            nv21[pos++] = uBuffer.get(uRowOff + col * uPixelStride)
-        }
-    }
-
-    return nv21
 }

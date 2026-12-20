@@ -172,7 +172,8 @@ data class CameraInitPayload(
     val width: Int,
     val height: Int,
     val fps: Int = 30,
-    val facing: String = "back"
+    val facing: String = "back",
+    val rotation: Int = 0
 )
 
 @Serializable

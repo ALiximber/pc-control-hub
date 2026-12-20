@@ -661,7 +661,7 @@ class PcControlRepository(
     }
 
     // --- Phone Webcam & Mic Upload (/ws/camera & /ws/mic) ---
-    fun startPhoneCameraUpload(width: Int, height: Int, fps: Int, facing: String) {
+    fun startPhoneCameraUpload(width: Int, height: Int, fps: Int, facing: String, rotation: Int = 0) {
         val cfg = activeSettings
         if (cfg.serverIp.isBlank() || cfg.authToken.isBlank()) {
             emitEvent("Vincula tu PC antes de iniciar la Webcam")
@@ -692,7 +692,8 @@ class PcControlRepository(
                             width = width,
                             height = height,
                             fps = fps,
-                            facing = facing
+                            facing = facing,
+                            rotation = rotation
                         )
                     )
                 )
@@ -728,11 +729,27 @@ class PcControlRepository(
         })
     }
 
+    fun updatePhoneCameraMetadata(width: Int, height: Int, facing: String, rotation: Int) {
+        val ws = cameraWebSocket ?: return
+        if (!_isPhoneCameraStreaming.value) return
+        ws.send(
+            json.encodeToString(
+                CameraInitPayload(
+                    width = width,
+                    height = height,
+                    fps = 30,
+                    facing = facing,
+                    rotation = rotation
+                )
+            )
+        )
+    }
+
     fun sendPhoneCameraFrame(jpegBytes: ByteArray) {
         val ws = cameraWebSocket ?: return
         if (!_isPhoneCameraStreaming.value) return
-        // Drop frame if Wi-Fi queue exceeds 512 KB to keep latency ultra-low
-        if (ws.queueSize() > 512_000L) return
+        // Tight 160 KB queue cap (~1-2 frames max) guarantees ultra-low latency with zero backlog
+        if (ws.queueSize() > 160_000L) return
         ws.send(ByteString.of(*jpegBytes))
     }
 

@@ -341,7 +341,11 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
 
     // --- Phone Webcam & Microphone (Android -> PC) ---
     fun startPhoneCameraStream(width: Int, height: Int, fps: Int, facing: String) {
-        repository.startPhoneCameraUpload(width, height, fps, facing)
+        repository.startPhoneCameraUpload(width, height, fps, facing, rotation = 0)
+    }
+
+    fun updatePhoneCameraMetadata(width: Int, height: Int, facing: String, rotation: Int) {
+        repository.updatePhoneCameraMetadata(width, height, facing, rotation)
     }
 
     fun sendPhoneCameraFrame(jpegBytes: ByteArray) {

@@ -54,8 +54,6 @@ public sealed class TrayApplicationContext : ApplicationContext
         _ = _uiMarshaller.Handle; // Force handle creation on STA UI thread
 
         _pairingService.ApprovalPromptHandler = PromptDeviceApprovalOnUiThreadAsync;
-        _cameraService.StreamStateChanged += OnPhoneCameraOrMicStarted;
-        _micService.MicStateChanged += OnPhoneCameraOrMicStarted;
 
         _customIcon = CreateHubIcon();
 
@@ -65,7 +63,8 @@ public sealed class TrayApplicationContext : ApplicationContext
             Font = new Font(SystemFonts.MenuFont ?? new Font("Segoe UI", 9f), FontStyle.Bold)
         };
         menu.Items.Add(qrItem);
-        menu.Items.Add("Ver Cámara y Micrófono del Celular", null, (_, _) => ShowPhoneWebcamWindow());
+        menu.Items.Add("Vista previa Cámara y Mic (opcional)", null, (_, _) => ShowPhoneWebcamWindow());
+        menu.Items.Add("Reinstalar cámara virtual (PC Control Hub Camera)", null, (_, _) => ReinstallVirtualCamera());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Abrir carpeta de archivos recibidos", null, (_, _) => OpenUploadDirectory());
         menu.Items.Add("Abrir config.json", null, (_, _) => OpenFileInEditor(_configProvider.ConfigFilePath));
@@ -108,10 +107,14 @@ public sealed class TrayApplicationContext : ApplicationContext
             ToolTipIcon.Info);
     }
 
-    private void OnPhoneCameraOrMicStarted(bool isActive)
+    private void ReinstallVirtualCamera()
     {
-        if (!isActive || _uiMarshaller.IsDisposed) return;
-        _uiMarshaller.BeginInvoke(ShowPhoneWebcamWindow);
+        var (ok, message) = VirtualCameraInstaller.Reinstall();
+        MessageBox.Show(
+            message,
+            "PC Control Hub — Cámara Virtual",
+            MessageBoxButtons.OK,
+            ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
     }
 
     private void ShowPhoneWebcamWindow()
@@ -601,8 +604,6 @@ public sealed class TrayApplicationContext : ApplicationContext
         _isExiting = true;
 
         _notifyIcon.Visible = false;
-        _cameraService.StreamStateChanged -= OnPhoneCameraOrMicStarted;
-        _micService.MicStateChanged -= OnPhoneCameraOrMicStarted;
         _qrDialog?.Close();
         _webcamForm?.Close();
 

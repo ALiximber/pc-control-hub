@@ -239,6 +239,7 @@ fun PcControlApp(
                     isMicStreaming = isPhoneMicStreaming,
                     mjpegUrl = phoneCameraMjpegUrl,
                     onStartCameraStream = vm::startPhoneCameraStream,
+                    onUpdateCameraMetadata = vm::updatePhoneCameraMetadata,
                     onSendCameraFrame = vm::sendPhoneCameraFrame,
                     onStopCameraStream = vm::stopPhoneCameraStream,
                     onStartMicStream = vm::startPhoneMicStream,

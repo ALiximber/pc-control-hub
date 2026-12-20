@@ -72,6 +72,7 @@ internal static class Program
         builder.Services.AddSingleton<InputService>();
         builder.Services.AddSingleton<AudioService>();
         builder.Services.AddSingleton<PcAudioStreamService>();
+        builder.Services.AddSingleton<VirtualCameraBridge>();
         builder.Services.AddSingleton<PhoneCameraService>();
         builder.Services.AddSingleton<PhoneMicService>();
         builder.Services.AddSingleton<PowerService>();
@@ -213,7 +214,7 @@ internal static class Program
         {
             Status = "ok",
             Hostname = Environment.MachineName,
-            Version = "2.1.0",
+            Version = "2.2.0",
             UptimeSeconds = (long)UptimeWatch.Elapsed.TotalSeconds,
             TlsEnabled = useTls
         }));
@@ -399,9 +400,10 @@ internal static class Program
         _ = app.Services.GetRequiredService<AudioService>();
         clipboardSvc.AttachStaThread();
 
-        // Pre-warm installed apps index in background
+        // Pre-warm installed apps index & ensure native DirectShow Virtual Camera is registered for current user
         var appsSvc = app.Services.GetRequiredService<InstalledAppsService>();
         _ = Task.Run(() => appsSvc.GetAppsAsync(forceRefresh: false));
+        _ = Task.Run(() => VirtualCameraInstaller.EnsureInstalled());
 
         try
         {
