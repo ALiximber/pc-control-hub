@@ -458,6 +458,8 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
     // --- Clipboard, Open URL & Share Intent Handling ---
     fun openUrlOnPc(url: String) {
         viewModelScope.launch {
+            val snap = settingsStore.readSnapshot()
+            repository.ensureConfigured(snap)
             val res = repository.openUrlOnPc(url)
             res.fold(
                 onSuccess = { dto -> repository.emitEvent(dto.message) },
@@ -466,11 +468,11 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun handleIncomingShareText(sharedText: String) {
+    fun handleIncomingShareText(context: Context, sharedText: String) {
         val trimmed = sharedText.trim()
         if (trimmed.isEmpty()) return
+        val appCtx = context.applicationContext
 
-        // Extract first HTTP/HTTPS URL if user shared a page from Chrome / YouTube / X / etc.
         val matcher = Patterns.WEB_URL.matcher(trimmed)
         var extractedUrl: String? = null
         while (matcher.find()) {
@@ -483,10 +485,46 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
-        if (extractedUrl != null) {
-            openUrlOnPc(extractedUrl)
-        } else {
-            sendCustomClipboardTextToPc(trimmed)
+        viewModelScope.launch {
+            val snap = settingsStore.readSnapshot()
+            if (snap.serverIp.isBlank() || snap.authToken.isBlank()) {
+                android.widget.Toast.makeText(
+                    appCtx,
+                    "Vincula primero tu PC en Monitor",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
+            repository.ensureConfigured(snap)
+
+            if (extractedUrl != null) {
+                val res = repository.openUrlOnPc(extractedUrl)
+                res.fold(
+                    onSuccess = { dto ->
+                        repository.emitEvent(dto.message)
+                        android.widget.Toast.makeText(appCtx, dto.message, android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    onFailure = { err ->
+                        val msg = "Error al abrir enlace en PC: ${err.message ?: "sin conexión"}"
+                        repository.emitEvent(msg)
+                        android.widget.Toast.makeText(appCtx, msg, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                )
+            } else {
+                val res = repository.sendClipboardToPc(trimmed)
+                res.fold(
+                    onSuccess = {
+                        val msg = "Texto enviado al portapapeles del PC"
+                        repository.emitEvent(msg)
+                        android.widget.Toast.makeText(appCtx, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    onFailure = { err ->
+                        val msg = "Error al enviar texto al PC: ${err.message ?: "sin conexión"}"
+                        repository.emitEvent(msg)
+                        android.widget.Toast.makeText(appCtx, msg, android.widget.Toast.LENGTH_LONG).show()
+                    }
+                )
+            }
         }
     }
 
@@ -494,19 +532,41 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
         if (uris.isEmpty()) return
         val appCtx = context.applicationContext
         viewModelScope.launch {
+            val snap = settingsStore.readSnapshot()
+            if (snap.serverIp.isBlank() || snap.authToken.isBlank()) {
+                android.widget.Toast.makeText(
+                    appCtx,
+                    "Vincula primero tu PC en Monitor",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+                return@launch
+            }
+            repository.ensureConfigured(snap)
+
+            android.widget.Toast.makeText(
+                appCtx,
+                if (uris.size == 1) "Enviando archivo al PC..." else "Enviando ${uris.size} archivos al PC...",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+
             var okCount = 0
+            var lastError: String? = null
             for (uri in uris) {
                 val res = repository.uploadFileToPc(appCtx.contentResolver, uri)
-                if (res.isSuccess) okCount++
+                if (res.isSuccess) {
+                    okCount++
+                } else {
+                    lastError = res.exceptionOrNull()?.message
+                }
             }
-            if (okCount > 0) {
-                repository.emitEvent(
-                    if (uris.size == 1) "Archivo compartido enviado al PC"
-                    else "$okCount/${uris.size} archivos compartidos enviados al PC"
-                )
+            val summary = if (okCount > 0) {
+                if (uris.size == 1) "Archivo enviado a Downloads/PCControlHub"
+                else "$okCount/${uris.size} archivos enviados al PC"
             } else {
-                repository.emitEvent("No se pudieron enviar los archivos compartidos. Verifica tu conexión al PC.")
+                "Error al enviar archivo: ${lastError ?: "sin conexión al PC"}"
             }
+            repository.emitEvent(summary)
+            android.widget.Toast.makeText(appCtx, summary, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 

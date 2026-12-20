@@ -275,6 +275,14 @@ class PcControlRepository(
     private fun wsScheme(): String = if (activeSettings.useTls) "wss" else "ws"
     private fun httpScheme(): String = if (activeSettings.useTls) "https" else "http"
 
+    fun ensureConfigured(settings: ConnectionSettings) {
+        val cleanIp = settings.serverIp.trim()
+        if (cleanIp.isNotEmpty() && settings.authToken.isNotBlank()) {
+            activeSettings = settings.copy(serverIp = cleanIp)
+            ensureTlsClients(settings.certFingerprint)
+        }
+    }
+
     fun connect(settings: ConnectionSettings, forceReconnect: Boolean = true) {
         val cleanIp = settings.serverIp.trim()
         val prev = activeSettings

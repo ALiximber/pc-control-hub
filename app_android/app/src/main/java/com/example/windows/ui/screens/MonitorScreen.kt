@@ -136,71 +136,6 @@ fun MonitorScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Tarjeta Principal: Emparejamiento Instantáneo con Código QR
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = SlateSurface),
-            border = BorderStroke(1.5.dp, CyanAccent.copy(alpha = 0.65f))
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.QrCodeScanner,
-                        contentDescription = null,
-                        tint = CyanAccent
-                    )
-                    Text(
-                        text = "Vinculación Rápida por QR",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Text(
-                    text = "Haz doble clic en el ícono de PC Control Hub junto al reloj de Windows (o mira la Terminal en Mac) y escanea el código QR.",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = TextSecondary
-                )
-
-                Button(
-                    onClick = { showQrScanner = true },
-                    enabled = !isPairing,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = CyanAccent,
-                        contentColor = Color(0xFF04181E)
-                    )
-                ) {
-                    if (isPairing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.5.dp,
-                            color = Color(0xFF04181E)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text("Esperando 'Permitir' en tu PC...", fontWeight = FontWeight.ExtraBold)
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.QrCodeScanner,
-                            contentDescription = null
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Escanear Código QR del PC", fontWeight = FontWeight.ExtraBold)
-                    }
-                }
-            }
-        }
-
         // Selector rápido 1-Toque entre PC Windows y Mac (si hay equipos guardados)
         if (settings.savedProfiles.isNotEmpty()) {
             Card(
@@ -354,10 +289,40 @@ fun MonitorScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Configuración LAN y Sensibilidad",
+                    text = "Configuración LAN",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
+
+                Button(
+                    onClick = { showQrScanner = true },
+                    enabled = !isPairing,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = CyanAccent,
+                        contentColor = Color(0xFF04181E)
+                    )
+                ) {
+                    if (isPairing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.5.dp,
+                            color = Color(0xFF04181E)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Esperando permiso en PC...", fontWeight = FontWeight.Bold)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.QrCodeScanner,
+                            contentDescription = null
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Escanear QR", fontWeight = FontWeight.Bold)
+                    }
+                }
 
                 Column {
                     Row(

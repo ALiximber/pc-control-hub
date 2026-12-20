@@ -77,23 +77,37 @@ class MainActivity : ComponentActivity() {
 
         when (incoming.action) {
             Intent.ACTION_SEND -> {
-                val type = incoming.type.orEmpty()
-                val streamUri = readParcelableUri(incoming, Intent.EXTRA_STREAM)
-                if (streamUri != null) {
-                    viewModel.handleIncomingShareFiles(this, listOf(streamUri))
-                } else if (type.startsWith("text/")) {
-                    val sharedText = incoming.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+                val uris = linkedSetOf<Uri>()
+                readParcelableUri(incoming, Intent.EXTRA_STREAM)?.let { uris.add(it) }
+                incoming.clipData?.let { clip ->
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i).uri?.let { uris.add(it) }
+                    }
+                }
+
+                if (uris.isNotEmpty()) {
+                    viewModel.handleIncomingShareFiles(this, uris.toList())
+                } else {
+                    val sharedText = incoming.getStringExtra(Intent.EXTRA_TEXT)
+                        ?: incoming.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+                        ?: ""
                     if (sharedText.isNotBlank()) {
-                        viewModel.handleIncomingShareText(sharedText)
+                        viewModel.handleIncomingShareText(this, sharedText)
                     }
                 }
                 incoming.action = Intent.ACTION_MAIN
             }
 
             Intent.ACTION_SEND_MULTIPLE -> {
-                val uris = readParcelableUriList(incoming, Intent.EXTRA_STREAM)
+                val uris = linkedSetOf<Uri>()
+                uris.addAll(readParcelableUriList(incoming, Intent.EXTRA_STREAM))
+                incoming.clipData?.let { clip ->
+                    for (i in 0 until clip.itemCount) {
+                        clip.getItemAt(i).uri?.let { uris.add(it) }
+                    }
+                }
                 if (uris.isNotEmpty()) {
-                    viewModel.handleIncomingShareFiles(this, uris)
+                    viewModel.handleIncomingShareFiles(this, uris.toList())
                 }
                 incoming.action = Intent.ACTION_MAIN
             }
