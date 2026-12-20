@@ -18,14 +18,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Bedtime
-import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,8 +57,6 @@ import com.example.windows.model.VolumeState
 import com.example.windows.ui.theme.AmberWarn
 import com.example.windows.ui.theme.CoralDanger
 import com.example.windows.ui.theme.CyanAccent
-import com.example.windows.ui.theme.CyanDim
-import com.example.windows.ui.theme.EmeraldOnline
 import com.example.windows.ui.theme.SlateBorder
 import com.example.windows.ui.theme.SlateSurface
 import com.example.windows.ui.theme.SlateSurfaceHigh
@@ -77,9 +73,6 @@ private data class PendingPowerConfirmation(
 @Composable
 fun MediaScreen(
     volumeState: VolumeState,
-    isPcAudioStreaming: Boolean,
-    pcAudioStatus: String,
-    onTogglePcAudioStream: () -> Unit,
     onVolumeChange: (Int) -> Unit,
     onMediaAction: (String) -> Unit,
     onPowerAction: (String) -> Unit
@@ -137,94 +130,6 @@ fun MediaScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Tarjeta Nueva: Escuchar el Audio del PC en el Celular (WASAPI Loopback -> Android AudioTrack)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = SlateSurface),
-            border = BorderStroke(
-                1.5.dp,
-                if (isPcAudioStreaming) EmeraldOnline else CyanAccent.copy(alpha = 0.45f)
-            )
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Headphones,
-                            contentDescription = null,
-                            tint = if (isPcAudioStreaming) EmeraldOnline else CyanAccent,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Column {
-                            Text(
-                                text = "Audio del PC en tu Celular",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = pcAudioStatus,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (isPcAudioStreaming) EmeraldOnline else TextSecondary
-                            )
-                        }
-                    }
-                }
-
-                Button(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onTogglePcAudioStream()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isPcAudioStreaming) {
-                            CoralDanger.copy(alpha = 0.2f)
-                        } else {
-                            CyanDim
-                        },
-                        contentColor = if (isPcAudioStreaming) CoralDanger else CyanAccent
-                    ),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isPcAudioStreaming) CoralDanger else CyanAccent
-                    )
-                ) {
-                    Icon(
-                        imageVector = if (isPcAudioStreaming) {
-                            Icons.Default.StopCircle
-                        } else {
-                            Icons.Default.Headphones
-                        },
-                        contentDescription = null
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (isPcAudioStreaming) {
-                            "Detener Audio en el Celular"
-                        } else {
-                            "Escuchar Audio del PC Aquí"
-                        },
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-
         // Tarjeta de Volumen Maestro de Windows / Mac
         Card(
             modifier = Modifier.fillMaxWidth(),

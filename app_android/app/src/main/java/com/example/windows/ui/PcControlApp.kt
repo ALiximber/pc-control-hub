@@ -55,7 +55,6 @@ import com.example.windows.ui.screens.ControlScreen
 import com.example.windows.ui.screens.FilesScreen
 import com.example.windows.ui.screens.MediaScreen
 import com.example.windows.ui.screens.MonitorScreen
-import com.example.windows.ui.screens.PhoneWebcamScreen
 import com.example.windows.ui.screens.ScreenMirrorScreen
 import com.example.windows.ui.theme.AmberWarn
 import com.example.windows.ui.theme.CoralDanger
@@ -83,8 +82,7 @@ private val NavDestinations = listOf(
 
 @Composable
 fun PcControlApp(
-    vm: PcControlViewModel = viewModel(),
-    onRequireBiometricForAction: ((onAuthorized: () -> Unit) -> Unit)? = null
+    vm: PcControlViewModel = viewModel()
 ) {
     val context = LocalContext.current
     val navController = rememberNavController()
@@ -92,7 +90,6 @@ fun PcControlApp(
 
     val settings by vm.settings.collectAsStateWithLifecycle()
     val connectionStatus by vm.connectionStatus.collectAsStateWithLifecycle()
-    val statusDetail by vm.statusDetail.collectAsStateWithLifecycle()
     val connectedHostname by vm.connectedHostname.collectAsStateWithLifecycle()
     val isPairing by vm.isPairing.collectAsStateWithLifecycle()
     val telemetry by vm.telemetry.collectAsStateWithLifecycle()
@@ -107,11 +104,6 @@ fun PcControlApp(
     val streamEncoderLabel by vm.streamEncoderLabel.collectAsStateWithLifecycle()
     val isScreenStreaming by vm.isScreenStreaming.collectAsStateWithLifecycle()
     val screenFps by vm.screenFps.collectAsStateWithLifecycle()
-    val isPcAudioStreaming by vm.isPcAudioStreaming.collectAsStateWithLifecycle()
-    val pcAudioStatus by vm.pcAudioStatus.collectAsStateWithLifecycle()
-    val isPhoneCameraStreaming by vm.isPhoneCameraStreaming.collectAsStateWithLifecycle()
-    val isPhoneMicStreaming by vm.isPhoneMicStreaming.collectAsStateWithLifecycle()
-    val phoneCameraMjpegUrl by vm.phoneCameraMjpegUrl.collectAsStateWithLifecycle()
     val uploadProgress by vm.uploadProgress.collectAsStateWithLifecycle()
     val uploadingFileName by vm.uploadingFileName.collectAsStateWithLifecycle()
     val browseRoots by vm.browseRoots.collectAsStateWithLifecycle()
@@ -127,7 +119,7 @@ fun PcControlApp(
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: "control"
-    val isImmersiveRoute = currentRoute == "screen_mirror" || currentRoute == "phone_webcam"
+    val isImmersiveRoute = currentRoute == "screen_mirror"
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -220,32 +212,10 @@ fun PcControlApp(
                             launchSingleTop = true
                         }
                     },
-                    onOpenPhoneWebcam = {
-                        navController.navigate("phone_webcam") {
-                            launchSingleTop = true
-                        }
-                    },
                     onMove = vm::onTrackpadMove,
                     onClick = vm::onMouseClick,
                     onScroll = vm::onTrackpadScroll,
-                    onSendText = vm::sendText,
                     onSendKeyCombo = { keys -> vm.sendKeyCombo(*keys.toTypedArray()) }
-                )
-            }
-
-            composable("phone_webcam") {
-                PhoneWebcamScreen(
-                    isCameraStreaming = isPhoneCameraStreaming,
-                    isMicStreaming = isPhoneMicStreaming,
-                    mjpegUrl = phoneCameraMjpegUrl,
-                    onStartCameraStream = vm::startPhoneCameraStream,
-                    onUpdateCameraMetadata = vm::updatePhoneCameraMetadata,
-                    onSendCameraFrame = vm::sendPhoneCameraFrame,
-                    onStopCameraStream = vm::stopPhoneCameraStream,
-                    onStartMicStream = vm::startPhoneMicStream,
-                    onSendMicChunk = vm::sendPhoneMicChunk,
-                    onStopMicStream = vm::stopPhoneMicStream,
-                    onExit = { navController.popBackStack() }
                 )
             }
 
@@ -258,8 +228,6 @@ fun PcControlApp(
                     isStreaming = isScreenStreaming,
                     fps = screenFps,
                     monitors = monitors,
-                    isPcAudioStreaming = isPcAudioStreaming,
-                    onTogglePcAudio = vm::togglePcAudioStream,
                     onStartStream = vm::refreshMonitorsAndStartStream,
                     onAttachSurface = vm::attachScreenSurface,
                     onDetachSurface = vm::detachScreenSurface,
@@ -278,23 +246,9 @@ fun PcControlApp(
             composable("media") {
                 MediaScreen(
                     volumeState = volumeState,
-                    isPcAudioStreaming = isPcAudioStreaming,
-                    pcAudioStatus = pcAudioStatus,
-                    onTogglePcAudioStream = vm::togglePcAudioStream,
                     onVolumeChange = vm::setVolume,
                     onMediaAction = vm::sendMediaAction,
-                    onPowerAction = { action ->
-                        if (action != "lock" &&
-                            settings.biometricLockEnabled &&
-                            onRequireBiometricForAction != null
-                        ) {
-                            onRequireBiometricForAction {
-                                vm.executePowerAction(action)
-                            }
-                        } else {
-                            vm.executePowerAction(action)
-                        }
-                    }
+                    onPowerAction = vm::executePowerAction
                 )
             }
 
@@ -339,9 +293,6 @@ fun PcControlApp(
             composable("monitor") {
                 MonitorScreen(
                     telemetry = telemetry,
-                    connectionStatus = connectionStatus,
-                    statusDetail = statusDetail,
-                    connectedHostname = connectedHostname,
                     isPairing = isPairing,
                     settings = settings,
                     onQrCodeScanned = vm::handleScannedQrCode,
@@ -349,10 +300,7 @@ fun PcControlApp(
                     onSaveAndConnect = vm::saveAndConnect,
                     onSelectProfile = vm::selectSavedProfile,
                     onDeleteProfile = vm::deleteSavedProfile,
-                    onSensitivityChanged = vm::updateSensitivity,
-                    onBiometricToggle = vm::setBiometricLockEnabled,
-                    onHardwareVolumeToggle = vm::setHardwareVolumeControlEnabled,
-                    onVerifyHealth = vm::verifyHealth
+                    onSensitivityChanged = vm::updateSensitivity
                 )
             }
         }

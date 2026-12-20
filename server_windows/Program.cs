@@ -38,7 +38,6 @@ internal static class Program
         pairingService.SetCertificateFingerprint(tlsManager.Sha256Fingerprint);
 
         int port = configProvider.Current.Port;
-        int localMjpegPort = port < 65535 ? port + 1 : 5051;
         bool useTls = configProvider.Current.UseTls;
         long maxUploadBytes = configProvider.Current.MaxUploadBytes;
 
@@ -60,8 +59,6 @@ internal static class Program
                     listenOptions.UseHttps(tlsManager.Certificate);
                 }
             });
-            // Localhost-only HTTP feed for OBS Studio / VLC MJPEG webcam ingestion
-            kestrel.ListenLocalhost(localMjpegPort);
             kestrel.Limits.MaxRequestBodySize = maxUploadBytes;
         });
 
@@ -71,10 +68,6 @@ internal static class Program
         builder.Services.AddSingleton<WebSocketConnectionManager>();
         builder.Services.AddSingleton<InputService>();
         builder.Services.AddSingleton<AudioService>();
-        builder.Services.AddSingleton<PcAudioStreamService>();
-        builder.Services.AddSingleton<VirtualCameraBridge>();
-        builder.Services.AddSingleton<PhoneCameraService>();
-        builder.Services.AddSingleton<PhoneMicService>();
         builder.Services.AddSingleton<PowerService>();
         builder.Services.AddSingleton<ClipboardService>();
         builder.Services.AddSingleton<InstalledAppsService>();
@@ -152,69 +145,11 @@ internal static class Program
             await screenService.StreamScreenAsync(ws, codec, monitor, fps, bitrateKbps, quality, maxWidth, lifetime.ApplicationStopping);
         });
 
-        app.Map("/ws/audio", async (
-            HttpContext context,
-            PcAudioStreamService audioStreamService,
-            IHostApplicationLifetime lifetime) =>
-        {
-            if (!context.WebSockets.IsWebSocketRequest)
-            {
-                context.Response.StatusCode = StatusCodes.Status400BadRequest;
-                await context.Response.WriteAsJsonAsync(new HttpErrorResponse
-                {
-                    Error = "WEBSOCKET_REQUIRED",
-                    Message = "Este endpoint requiere una conexión WebSocket binaria."
-                });
-                return;
-            }
-
-            using WebSocket ws = await context.WebSockets.AcceptWebSocketAsync();
-            await audioStreamService.StreamSystemAudioAsync(ws, lifetime.ApplicationStopping);
-        });
-
-        app.Map("/ws/camera", async (
-            HttpContext context,
-            PhoneCameraService cameraService,
-            IHostApplicationLifetime lifetime) =>
-        {
-            if (!context.WebSockets.IsWebSocketRequest)
-            {
-                context.Response.StatusCode = StatusCodes.Status400BadRequest;
-                return;
-            }
-
-            using WebSocket ws = await context.WebSockets.AcceptWebSocketAsync();
-            await cameraService.HandleCameraUploadAsync(ws, localMjpegPort, lifetime.ApplicationStopping);
-        });
-
-        app.Map("/ws/mic", async (
-            HttpContext context,
-            PhoneMicService micService,
-            IHostApplicationLifetime lifetime) =>
-        {
-            if (!context.WebSockets.IsWebSocketRequest)
-            {
-                context.Response.StatusCode = StatusCodes.Status400BadRequest;
-                return;
-            }
-
-            using WebSocket ws = await context.WebSockets.AcceptWebSocketAsync();
-            await micService.HandleMicUploadAsync(ws, lifetime.ApplicationStopping);
-        });
-
-        app.MapGet("/camera.mjpg", async (
-            HttpContext context,
-            PhoneCameraService cameraService,
-            CancellationToken ct) =>
-        {
-            await cameraService.WriteMjpegStreamAsync(context, ct);
-        });
-
         app.MapGet("/api/health", () => Results.Ok(new HealthResponse
         {
             Status = "ok",
             Hostname = Environment.MachineName,
-            Version = "2.2.0",
+            Version = "2.3.0",
             UptimeSeconds = (long)UptimeWatch.Elapsed.TotalSeconds,
             TlsEnabled = useTls
         }));
@@ -400,10 +335,9 @@ internal static class Program
         _ = app.Services.GetRequiredService<AudioService>();
         clipboardSvc.AttachStaThread();
 
-        // Pre-warm installed apps index & ensure native DirectShow Virtual Camera is registered for current user
+        // Pre-warm installed apps index in background
         var appsSvc = app.Services.GetRequiredService<InstalledAppsService>();
         _ = Task.Run(() => appsSvc.GetAppsAsync(forceRefresh: false));
-        _ = Task.Run(() => VirtualCameraInstaller.EnsureInstalled());
 
         try
         {
@@ -423,17 +357,12 @@ internal static class Program
         }
 
         var wsManager = app.Services.GetRequiredService<WebSocketConnectionManager>();
-        var cameraSvc = app.Services.GetRequiredService<PhoneCameraService>();
-        var micSvc = app.Services.GetRequiredService<PhoneMicService>();
 
         using var trayContext = new TrayApplicationContext(
             app,
             configProvider,
             pairingService,
             tlsManager,
-            cameraSvc,
-            micSvc,
-            localMjpegPort,
             wsManager);
         System.Windows.Forms.Application.Run(trayContext);
     }

@@ -18,9 +18,7 @@ import androidx.compose.ui.unit.IntSize
 import com.example.windows.model.ActiveStreamMode
 import com.example.windows.model.AppLaunchRequestDto
 import com.example.windows.model.AppLaunchResponseDto
-import com.example.windows.model.AudioStreamInitDto
 import com.example.windows.model.BrowseRootItem
-import com.example.windows.model.CameraInitPayload
 import com.example.windows.model.ClipboardGetPayload
 import com.example.windows.model.ClipboardSetPayload
 import com.example.windows.model.ClipboardTextDto
@@ -35,7 +33,6 @@ import com.example.windows.model.KeyComboPayload
 import com.example.windows.model.KeyEventPayload
 import com.example.windows.model.KeyTextPayload
 import com.example.windows.model.MediaControlPayload
-import com.example.windows.model.MicInitPayload
 import com.example.windows.model.MonitorInfoItem
 import com.example.windows.model.MouseClickPayload
 import com.example.windows.model.MouseMovePayload
@@ -59,7 +56,6 @@ import com.example.windows.model.TouchTapPayload
 import com.example.windows.model.TouchUpPayload
 import com.example.windows.model.VolumeSetPayload
 import com.example.windows.model.VolumeState
-import com.example.windows.ui.audio.PcAudioPlayer
 import com.example.windows.ui.video.H264SurfaceDecoder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -115,9 +111,6 @@ class PcControlRepository(
 
     private val sessionCounter = AtomicInteger(0)
     private val screenSessionCounter = AtomicInteger(0)
-    private val audioSessionCounter = AtomicInteger(0)
-    private val cameraSessionCounter = AtomicInteger(0)
-    private val micSessionCounter = AtomicInteger(0)
 
     @Volatile
     private var activeSettings: ConnectionSettings = ConnectionSettings()
@@ -164,22 +157,6 @@ class PcControlRepository(
             requestScreenKeyframe()
         }
     )
-
-    // --- Live PC Audio Stream (/ws/audio) ---
-    @Volatile
-    private var audioWebSocket: WebSocket? = null
-
-    @Volatile
-    private var audioDesiredActive: Boolean = false
-
-    private val pcAudioPlayer = PcAudioPlayer(scope)
-
-    // --- Phone Webcam & Mic Upload (/ws/camera, /ws/mic) ---
-    @Volatile
-    private var cameraWebSocket: WebSocket? = null
-
-    @Volatile
-    private var micWebSocket: WebSocket? = null
 
     // --- App icon cache ---
     private val appIconCache = LruCache<String, ImageBitmap>(220)
@@ -238,21 +215,6 @@ class PcControlRepository(
 
     private val _screenFps = MutableStateFlow(0)
     val screenFps: StateFlow<Int> = _screenFps.asStateFlow()
-
-    private val _isPcAudioStreaming = MutableStateFlow(false)
-    val isPcAudioStreaming: StateFlow<Boolean> = _isPcAudioStreaming.asStateFlow()
-
-    private val _pcAudioStatus = MutableStateFlow("Desactivado")
-    val pcAudioStatus: StateFlow<String> = _pcAudioStatus.asStateFlow()
-
-    private val _isPhoneCameraStreaming = MutableStateFlow(false)
-    val isPhoneCameraStreaming: StateFlow<Boolean> = _isPhoneCameraStreaming.asStateFlow()
-
-    private val _isPhoneMicStreaming = MutableStateFlow(false)
-    val isPhoneMicStreaming: StateFlow<Boolean> = _isPhoneMicStreaming.asStateFlow()
-
-    private val _phoneCameraMjpegUrl = MutableStateFlow("")
-    val phoneCameraMjpegUrl: StateFlow<String> = _phoneCameraMjpegUrl.asStateFlow()
 
     private val _uploadProgress = MutableStateFlow<Float?>(null)
     val uploadProgress: StateFlow<Float?> = _uploadProgress.asStateFlow()
@@ -362,9 +324,6 @@ class PcControlRepository(
     fun disconnect(reason: String = "Desconectado") {
         manualStop = true
         stopScreenStream()
-        stopPcAudioStream()
-        stopPhoneCameraUpload()
-        stopPhoneMicUpload()
         reconnectJob?.cancel()
         sessionCounter.incrementAndGet()
         webSocket?.close(1000, "Client closed")
@@ -660,169 +619,6 @@ class PcControlRepository(
         sendJsonFrame(json.encodeToString(KeyEventPayload(key = key, action = action)))
     }
 
-    // --- Phone Webcam & Mic Upload (/ws/camera & /ws/mic) ---
-    fun startPhoneCameraUpload(width: Int, height: Int, fps: Int, facing: String, rotation: Int = 0) {
-        val cfg = activeSettings
-        if (cfg.serverIp.isBlank() || cfg.authToken.isBlank()) {
-            emitEvent("Vincula tu PC antes de iniciar la Webcam")
-            return
-        }
-
-        val sessionId = cameraSessionCounter.incrementAndGet()
-        cameraWebSocket?.close(1000, "Restarting camera")
-        cameraWebSocket = null
-
-        val url = "${wsScheme()}://${cfg.serverIp}:${cfg.serverPort}/ws/camera"
-        val req = try {
-            Request.Builder()
-                .url(url)
-                .header("Authorization", "Bearer ${cfg.authToken}")
-                .build()
-        } catch (_: Exception) {
-            return
-        }
-
-        cameraWebSocket = wsHttpClient.newWebSocket(req, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (sessionId != cameraSessionCounter.get()) return
-                _isPhoneCameraStreaming.value = true
-                webSocket.send(
-                    json.encodeToString(
-                        CameraInitPayload(
-                            width = width,
-                            height = height,
-                            fps = fps,
-                            facing = facing,
-                            rotation = rotation
-                        )
-                    )
-                )
-            }
-
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                if (sessionId != cameraSessionCounter.get()) return
-                try {
-                    val obj = json.parseToJsonElement(text).jsonObject
-                    val mjpeg = obj["mjpegUrl"]?.jsonPrimitive?.contentOrNull
-                    if (!mjpeg.isNullOrBlank()) {
-                        _phoneCameraMjpegUrl.value = mjpeg
-                    }
-                } catch (_: Exception) {
-                    // Ignore
-                }
-            }
-
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                webSocket.close(code, reason)
-            }
-
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (sessionId != cameraSessionCounter.get()) return
-                _isPhoneCameraStreaming.value = false
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (sessionId != cameraSessionCounter.get()) return
-                _isPhoneCameraStreaming.value = false
-                emitEvent("Webcam desconectada: ${t.localizedMessage ?: "error de red"}")
-            }
-        })
-    }
-
-    fun updatePhoneCameraMetadata(width: Int, height: Int, facing: String, rotation: Int) {
-        val ws = cameraWebSocket ?: return
-        if (!_isPhoneCameraStreaming.value) return
-        ws.send(
-            json.encodeToString(
-                CameraInitPayload(
-                    width = width,
-                    height = height,
-                    fps = 30,
-                    facing = facing,
-                    rotation = rotation
-                )
-            )
-        )
-    }
-
-    fun sendPhoneCameraFrame(jpegBytes: ByteArray) {
-        val ws = cameraWebSocket ?: return
-        if (!_isPhoneCameraStreaming.value) return
-        // Tight 160 KB queue cap (~1-2 frames max) guarantees ultra-low latency with zero backlog
-        if (ws.queueSize() > 160_000L) return
-        ws.send(ByteString.of(*jpegBytes))
-    }
-
-    fun stopPhoneCameraUpload() {
-        cameraSessionCounter.incrementAndGet()
-        cameraWebSocket?.close(1000, "Camera stopped")
-        cameraWebSocket = null
-        _isPhoneCameraStreaming.value = false
-        _phoneCameraMjpegUrl.value = ""
-    }
-
-    fun startPhoneMicUpload(sampleRate: Int = 48000, channels: Int = 1) {
-        val cfg = activeSettings
-        if (cfg.serverIp.isBlank() || cfg.authToken.isBlank()) return
-
-        val sessionId = micSessionCounter.incrementAndGet()
-        micWebSocket?.close(1000, "Restarting mic")
-        micWebSocket = null
-
-        val url = "${wsScheme()}://${cfg.serverIp}:${cfg.serverPort}/ws/mic"
-        val req = try {
-            Request.Builder()
-                .url(url)
-                .header("Authorization", "Bearer ${cfg.authToken}")
-                .build()
-        } catch (_: Exception) {
-            return
-        }
-
-        micWebSocket = wsHttpClient.newWebSocket(req, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (sessionId != micSessionCounter.get()) return
-                _isPhoneMicStreaming.value = true
-                webSocket.send(
-                    json.encodeToString(
-                        MicInitPayload(
-                            sampleRate = sampleRate,
-                            channels = channels
-                        )
-                    )
-                )
-            }
-
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                webSocket.close(code, reason)
-            }
-
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (sessionId != micSessionCounter.get()) return
-                _isPhoneMicStreaming.value = false
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (sessionId != micSessionCounter.get()) return
-                _isPhoneMicStreaming.value = false
-            }
-        })
-    }
-
-    fun sendPhoneMicChunk(pcmBytes: ByteArray) {
-        val ws = micWebSocket ?: return
-        if (!_isPhoneMicStreaming.value) return
-        if (ws.queueSize() > 64_000L) return
-        ws.send(ByteString.of(*pcmBytes))
-    }
-
-    fun stopPhoneMicUpload() {
-        micSessionCounter.incrementAndGet()
-        micWebSocket?.close(1000, "Mic stopped")
-        micWebSocket = null
-        _isPhoneMicStreaming.value = false
-    }
-
     fun sendMediaControl(action: String) {
         if (!sendJsonFrame(json.encodeToString(MediaControlPayload(action = action)))) {
             emitEvent("No hay conexión activa con el PC")
@@ -932,103 +728,6 @@ class PcControlRepository(
                 )
             )
         )
-    }
-
-    // --- Live PC Audio Stream (/ws/audio) ---
-    fun togglePcAudioStream() {
-        if (_isPcAudioStreaming.value || audioDesiredActive) {
-            stopPcAudioStream()
-        } else {
-            startPcAudioStream()
-        }
-    }
-
-    fun startPcAudioStream() {
-        val cfg = activeSettings
-        if (cfg.serverIp.isBlank() || cfg.authToken.isBlank()) {
-            emitEvent("Conéctate primero al PC para escuchar su audio")
-            return
-        }
-
-        audioDesiredActive = true
-        val streamId = audioSessionCounter.incrementAndGet()
-        audioWebSocket?.close(1000, "Restarting audio")
-        audioWebSocket = null
-
-        _pcAudioStatus.value = "Conectando audio..."
-        val url = "${wsScheme()}://${cfg.serverIp}:${cfg.serverPort}/ws/audio"
-        val req = try {
-            Request.Builder()
-                .url(url)
-                .header("Authorization", "Bearer ${cfg.authToken}")
-                .build()
-        } catch (_: Exception) {
-            audioDesiredActive = false
-            _pcAudioStatus.value = "URL inválida"
-            return
-        }
-
-        audioWebSocket = wsHttpClient.newWebSocket(req, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (streamId != audioSessionCounter.get()) return
-                _isPcAudioStreaming.value = true
-                _pcAudioStatus.value = "Recibiendo audio del PC en vivo"
-            }
-
-            override fun onMessage(webSocket: WebSocket, text: String) {
-                if (streamId != audioSessionCounter.get()) return
-                try {
-                    if (text.contains("audio_init")) {
-                        val init = json.decodeFromString<AudioStreamInitDto>(text)
-                        if (!init.supported) {
-                            emitEvent(init.message.ifBlank { "Audio loopback no soportado en este servidor" })
-                            stopPcAudioStream()
-                            return
-                        }
-                        pcAudioPlayer.configureAndStart(init.sampleRate, init.channels)
-                        _pcAudioStatus.value = "${init.sampleRate / 1000} kHz Estéreo Baja Latencia"
-                    }
-                } catch (_: Exception) {
-                    // Ignore
-                }
-            }
-
-            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                if (streamId != audioSessionCounter.get()) return
-                pcAudioPlayer.submitPcmChunk(bytes.toByteArray())
-            }
-
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                webSocket.close(code, reason)
-            }
-
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (streamId != audioSessionCounter.get()) return
-                pcAudioPlayer.stop()
-                _isPcAudioStreaming.value = false
-                _pcAudioStatus.value = "Desactivado"
-                audioDesiredActive = false
-            }
-
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (streamId != audioSessionCounter.get()) return
-                pcAudioPlayer.stop()
-                _isPcAudioStreaming.value = false
-                audioDesiredActive = false
-                _pcAudioStatus.value = "Desconectado"
-                emitEvent("Audio del PC desconectado: ${t.localizedMessage ?: "error de red"}")
-            }
-        })
-    }
-
-    fun stopPcAudioStream() {
-        audioDesiredActive = false
-        audioSessionCounter.incrementAndGet()
-        audioWebSocket?.close(1000, "Audio stopped")
-        audioWebSocket = null
-        pcAudioPlayer.stop()
-        _isPcAudioStreaming.value = false
-        _pcAudioStatus.value = "Desactivado"
     }
 
     // --- Live Binary Screen Stream (/ws/screen: Hardware H.264 + JPEG fallback) ---

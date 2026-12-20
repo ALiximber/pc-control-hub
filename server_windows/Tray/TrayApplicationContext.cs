@@ -19,16 +19,12 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly ConfigProvider _configProvider;
     private readonly PairingService _pairingService;
     private readonly TlsCertificateManager _tlsManager;
-    private readonly PhoneCameraService _cameraService;
-    private readonly PhoneMicService _micService;
-    private readonly int _mjpegPort;
     private readonly WebSocketConnectionManager _wsManager;
     private readonly NotifyIcon _notifyIcon;
     private readonly Icon _customIcon;
     private readonly ToolStripMenuItem _startupMenuItem;
     private readonly Control _uiMarshaller;
     private Form? _qrDialog;
-    private PhoneWebcamForm? _webcamForm;
     private bool _isExiting;
 
     public TrayApplicationContext(
@@ -36,18 +32,12 @@ public sealed class TrayApplicationContext : ApplicationContext
         ConfigProvider configProvider,
         PairingService pairingService,
         TlsCertificateManager tlsManager,
-        PhoneCameraService cameraService,
-        PhoneMicService micService,
-        int mjpegPort,
         WebSocketConnectionManager wsManager)
     {
         _webApp = webApp;
         _configProvider = configProvider;
         _pairingService = pairingService;
         _tlsManager = tlsManager;
-        _cameraService = cameraService;
-        _micService = micService;
-        _mjpegPort = mjpegPort;
         _wsManager = wsManager;
 
         _uiMarshaller = new Control();
@@ -63,8 +53,6 @@ public sealed class TrayApplicationContext : ApplicationContext
             Font = new Font(SystemFonts.MenuFont ?? new Font("Segoe UI", 9f), FontStyle.Bold)
         };
         menu.Items.Add(qrItem);
-        menu.Items.Add("Vista previa Cámara y Mic (opcional)", null, (_, _) => ShowPhoneWebcamWindow());
-        menu.Items.Add("Reinstalar cámara virtual (PC Control Hub Camera)", null, (_, _) => ReinstallVirtualCamera());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Abrir carpeta de archivos recibidos", null, (_, _) => OpenUploadDirectory());
         menu.Items.Add("Abrir config.json", null, (_, _) => OpenFileInEditor(_configProvider.ConfigFilePath));
@@ -105,37 +93,6 @@ public sealed class TrayApplicationContext : ApplicationContext
             "PC Control Hub v2.0 activo",
             $"Cifrado {schemeLabel} en {primaryIp}:{port}. Doble clic en el ícono para emparejar con QR.",
             ToolTipIcon.Info);
-    }
-
-    private void ReinstallVirtualCamera()
-    {
-        var (ok, message) = VirtualCameraInstaller.Reinstall();
-        MessageBox.Show(
-            message,
-            "PC Control Hub — Cámara Virtual",
-            MessageBoxButtons.OK,
-            ok ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
-    }
-
-    private void ShowPhoneWebcamWindow()
-    {
-        if (_webcamForm is { IsDisposed: false })
-        {
-            if (_webcamForm.WindowState == FormWindowState.Minimized)
-            {
-                _webcamForm.WindowState = FormWindowState.Normal;
-            }
-            _webcamForm.Activate();
-            return;
-        }
-
-        _webcamForm = new PhoneWebcamForm(
-            _cameraService,
-            _micService,
-            _configProvider,
-            _mjpegPort,
-            _customIcon);
-        _webcamForm.Show();
     }
 
     private Task<bool> PromptDeviceApprovalOnUiThreadAsync(string deviceId, string deviceDisplayLabel)
@@ -313,14 +270,15 @@ public sealed class TrayApplicationContext : ApplicationContext
             Location = new Point(22, 52),
             Size = new Size(256, 256),
             SizeMode = PictureBoxSizeMode.Zoom,
-            BackColor = Color.FromArgb(18, 22, 30),
+            BackColor = Color.White,
+            Padding = new Padding(8),
             BorderStyle = BorderStyle.FixedSingle
         };
 
         void RefreshQrBitmap()
         {
             Image? oldImg = qrBox.Image;
-            byte[] pngBytes = _pairingService.GenerateQrCodePngBytes(pixelsPerModule: 8);
+            byte[] pngBytes = _pairingService.GenerateQrCodePngBytes(pixelsPerModule: 10);
             using var ms = new MemoryStream(pngBytes);
             qrBox.Image = new Bitmap(ms);
             oldImg?.Dispose();
@@ -605,7 +563,6 @@ public sealed class TrayApplicationContext : ApplicationContext
 
         _notifyIcon.Visible = false;
         _qrDialog?.Close();
-        _webcamForm?.Close();
 
         try
         {

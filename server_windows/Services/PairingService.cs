@@ -106,7 +106,7 @@ public sealed class PairingService
         };
     }
 
-    public byte[] GenerateQrCodePngBytes(int pixelsPerModule = 9)
+    public byte[] GenerateQrCodePngBytes(int pixelsPerModule = 10)
     {
         QrPairingPayload payload = BuildQrPayload();
         string jsonPayload = JsonSerializer.Serialize(payload, CompactJsonOptions);
@@ -116,8 +116,9 @@ public sealed class PairingService
         using var pngQr = new PngByteQRCode(qrData);
         return pngQr.GetGraphic(
             pixelsPerModule,
-            darkColorRgba: [0, 229, 255, 255],
-            lightColorRgba: [18, 22, 30, 255]);
+            darkColorRgba: [0, 0, 0, 255],
+            lightColorRgba: [255, 255, 255, 255],
+            drawQuietZones: true);
     }
 
     public bool IsTokenAuthorized(string? candidateToken)

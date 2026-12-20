@@ -39,17 +39,6 @@ data class ScreenStreamInitDto(
     val encoder: String = ""
 )
 
-@Serializable
-data class AudioStreamInitDto(
-    val type: String = "audio_init",
-    val sampleRate: Int = 48000,
-    val channels: Int = 2,
-    val bitsPerSample: Int = 16,
-    val encoding: String = "pcm_s16le",
-    val supported: Boolean = true,
-    val message: String = ""
-)
-
 data class ConnectionSettings(
     val deviceId: String = "",
     val serverIp: String = "",
@@ -164,25 +153,6 @@ data class KeyEventPayload(
     val type: String = "key_event",
     val key: String,
     val action: String = "press"
-)
-
-@Serializable
-data class CameraInitPayload(
-    val type: String = "camera_init",
-    val width: Int,
-    val height: Int,
-    val fps: Int = 30,
-    val facing: String = "back",
-    val rotation: Int = 0
-)
-
-@Serializable
-data class MicInitPayload(
-    val type: String = "mic_init",
-    val sampleRate: Int = 48000,
-    val channels: Int = 1,
-    val bitsPerSample: Int = 16,
-    val encoding: String = "pcm_s16le"
 )
 
 @Serializable

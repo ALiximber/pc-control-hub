@@ -80,13 +80,6 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
     val isScreenStreaming: StateFlow<Boolean> = repository.isScreenStreaming
     val screenFps: StateFlow<Int> = repository.screenFps
 
-    val isPcAudioStreaming: StateFlow<Boolean> = repository.isPcAudioStreaming
-    val pcAudioStatus: StateFlow<String> = repository.pcAudioStatus
-
-    val isPhoneCameraStreaming: StateFlow<Boolean> = repository.isPhoneCameraStreaming
-    val isPhoneMicStreaming: StateFlow<Boolean> = repository.isPhoneMicStreaming
-    val phoneCameraMjpegUrl: StateFlow<String> = repository.phoneCameraMjpegUrl
-
     val uploadProgress: StateFlow<Float?> = repository.uploadProgress
     val uploadingFileName: StateFlow<String> = repository.uploadingFileName
 
@@ -339,35 +332,6 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
         repository.sendKeyCombo(keys.toList())
     }
 
-    // --- Phone Webcam & Microphone (Android -> PC) ---
-    fun startPhoneCameraStream(width: Int, height: Int, fps: Int, facing: String) {
-        repository.startPhoneCameraUpload(width, height, fps, facing, rotation = 0)
-    }
-
-    fun updatePhoneCameraMetadata(width: Int, height: Int, facing: String, rotation: Int) {
-        repository.updatePhoneCameraMetadata(width, height, facing, rotation)
-    }
-
-    fun sendPhoneCameraFrame(jpegBytes: ByteArray) {
-        repository.sendPhoneCameraFrame(jpegBytes)
-    }
-
-    fun stopPhoneCameraStream() {
-        repository.stopPhoneCameraUpload()
-    }
-
-    fun startPhoneMicStream(sampleRate: Int, channels: Int) {
-        repository.startPhoneMicUpload(sampleRate, channels)
-    }
-
-    fun sendPhoneMicChunk(pcmBytes: ByteArray) {
-        repository.sendPhoneMicChunk(pcmBytes)
-    }
-
-    fun stopPhoneMicStream() {
-        repository.stopPhoneMicUpload()
-    }
-
     // --- Screen Mirror & Direct Touch ---
     fun refreshMonitorsAndStartStream(monitorIndex: Int, preset: StreamQualityPreset) {
         viewModelScope.launch {
@@ -447,18 +411,12 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
 
-    // --- Media, Live PC Audio & Power ---
-    fun togglePcAudioStream() {
-        repository.togglePcAudioStream()
-    }
-
+    // --- Media & Power ---
     fun setVolume(level: Int) {
         repository.sendVolumeSet(level)
     }
 
     fun adjustPcVolumeFromHardwareButton(delta: Int): Boolean {
-        if (!settings.value.hardwareVolumeControlEnabled) return false
-        if (isPcAudioStreaming.value) return false // Let phone adjust its own speaker volume while streaming PC audio!
         if (connectionStatus.value != ConnectionStatus.CONNECTED) return false
         repository.adjustVolumeByDelta(delta)
         return true
@@ -696,9 +654,6 @@ class PcControlViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         repository.stopScreenStream()
-        repository.stopPcAudioStream()
-        repository.stopPhoneCameraUpload()
-        repository.stopPhoneMicUpload()
         repository.disconnect("App cerrada")
         super.onCleared()
     }

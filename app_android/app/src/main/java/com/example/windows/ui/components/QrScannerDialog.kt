@@ -2,12 +2,15 @@ package com.example.windows.ui.components
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
@@ -63,9 +66,10 @@ import com.example.windows.ui.theme.TextSecondary
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
-import com.google.zxing.MultiFormatReader
 import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.common.GlobalHistogramBinarizer
 import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -208,21 +212,29 @@ fun QrScannerDialog(
                                         it.surfaceProvider = previewView.surfaceProvider
                                     }
 
-                                    val reader = MultiFormatReader().apply {
-                                        setHints(
-                                            mapOf(
-                                                DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-                                                DecodeHintType.TRY_HARDER to true
+                                    val resSelector = ResolutionSelector.Builder()
+                                        .setResolutionStrategy(
+                                            ResolutionStrategy(
+                                                Size(1280, 720),
+                                                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
                                             )
                                         )
-                                    }
+                                        .build()
+
+                                    val reader = QRCodeReader()
+                                    val hints: Map<DecodeHintType, Any> = mapOf(
+                                        DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+                                        DecodeHintType.TRY_HARDER to true,
+                                        DecodeHintType.ALSO_INVERTED to true
+                                    )
 
                                     val analysis = ImageAnalysis.Builder()
+                                        .setResolutionSelector(resSelector)
                                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                         .build()
 
                                     analysis.setAnalyzer(analysisExecutor) { imageProxy ->
-                                        val decoded = decodeQrFromYuv(imageProxy, reader)
+                                        val decoded = decodeQrFromYuv(imageProxy, reader, hints)
                                         if (decoded != null &&
                                             decoded.contains("\"ips\"") &&
                                             delivered.compareAndSet(false, true)
@@ -242,7 +254,7 @@ fun QrScannerDialog(
                                             analysis
                                         )
                                     } catch (_: Exception) {
-                                        // Ignore camera bind errors on unsupported emulators
+                                        // Ignore camera bind errors
                                     }
                                 }, ContextCompat.getMainExecutor(ctx))
 
@@ -250,10 +262,9 @@ fun QrScannerDialog(
                             }
                         )
 
-                        // Marco guía visual Cyan
                         Box(
                             modifier = Modifier
-                                .size(230.dp)
+                                .size(240.dp)
                                 .border(2.5.dp, CyanAccent, RoundedCornerShape(22.dp))
                         )
                     }
@@ -263,7 +274,11 @@ fun QrScannerDialog(
     }
 }
 
-private fun decodeQrFromYuv(image: ImageProxy, reader: MultiFormatReader): String? {
+private fun decodeQrFromYuv(
+    image: ImageProxy,
+    reader: QRCodeReader,
+    hints: Map<DecodeHintType, Any>
+): String? {
     try {
         val plane = image.planes.firstOrNull() ?: return null
         val buffer = plane.buffer
@@ -271,23 +286,49 @@ private fun decodeQrFromYuv(image: ImageProxy, reader: MultiFormatReader): Strin
         val width = image.width
         val height = image.height
 
-        val yBytes = ByteArray(rowStride * height)
-        buffer.rewind()
-        val available = buffer.remaining().coerceAtMost(yBytes.size)
-        buffer.get(yBytes, 0, available)
+        // Pack Y plane tightly to width * height so rowStride padding never corrupts ZXing
+        val packed = ByteArray(width * height)
+        if (rowStride == width) {
+            buffer.position(0)
+            val avail = buffer.remaining().coerceAtMost(packed.size)
+            buffer.get(packed, 0, avail)
+        } else {
+            val limit = buffer.limit()
+            for (row in 0 until height) {
+                val offset = row * rowStride
+                if (offset + width <= limit) {
+                    buffer.position(offset)
+                    buffer.get(packed, row * width, width)
+                }
+            }
+        }
 
         val source = PlanarYUVLuminanceSource(
-            yBytes,
-            rowStride,
+            packed,
+            width,
             height,
             0,
             0,
-            width.coerceAtMost(rowStride),
+            width,
             height,
             false
         )
-        val bitmap = BinaryBitmap(HybridBinarizer(source))
-        return reader.decodeWithState(bitmap)?.text
+
+        // Pass 1: HybridBinarizer (best for uneven screen glare)
+        try {
+            return reader.decode(BinaryBitmap(HybridBinarizer(source)), hints)?.text
+        } catch (_: Exception) {
+            reader.reset()
+        }
+
+        // Pass 2: GlobalHistogramBinarizer (best for high-contrast monitor QRs)
+        try {
+            return reader.decode(BinaryBitmap(GlobalHistogramBinarizer(source)), hints)?.text
+        } catch (_: Exception) {
+            // Fall through
+        }
+
+        return null
     } catch (_: Exception) {
         return null
     } finally {

@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -24,13 +23,9 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Computer
-import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.Https
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
@@ -40,7 +35,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -50,7 +44,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -69,7 +62,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.windows.model.ConnectionSettings
-import com.example.windows.model.ConnectionStatus
 import com.example.windows.model.SavedComputerProfile
 import com.example.windows.model.TelemetryState
 import com.example.windows.ui.components.QrScannerDialog
@@ -77,7 +69,6 @@ import com.example.windows.ui.theme.AmberWarn
 import com.example.windows.ui.theme.CoralDanger
 import com.example.windows.ui.theme.CyanAccent
 import com.example.windows.ui.theme.CyanDim
-import com.example.windows.ui.theme.EmeraldOnline
 import com.example.windows.ui.theme.SlateBorder
 import com.example.windows.ui.theme.SlateSurface
 import com.example.windows.ui.theme.SlateSurfaceHigh
@@ -87,9 +78,6 @@ import java.util.Locale
 @Composable
 fun MonitorScreen(
     telemetry: TelemetryState,
-    connectionStatus: ConnectionStatus,
-    statusDetail: String,
-    connectedHostname: String,
     isPairing: Boolean,
     settings: ConnectionSettings,
     onQrCodeScanned: (String) -> Unit,
@@ -104,25 +92,20 @@ fun MonitorScreen(
     ) -> Unit,
     onSelectProfile: (SavedComputerProfile) -> Unit,
     onDeleteProfile: (SavedComputerProfile) -> Unit,
-    onSensitivityChanged: (Float) -> Unit,
-    onBiometricToggle: (Boolean) -> Unit,
-    onHardwareVolumeToggle: (Boolean) -> Unit,
-    onVerifyHealth: () -> Unit
+    onSensitivityChanged: (Float) -> Unit
 ) {
     var profileNameInput by remember { mutableStateOf("") }
     var ipInput by remember { mutableStateOf(settings.serverIp) }
     var portInput by remember { mutableStateOf(settings.serverPort.toString()) }
     var tokenInput by remember { mutableStateOf(settings.authToken) }
-    var useTlsInput by remember { mutableStateOf(settings.useTls) }
     var sensitivityInput by remember { mutableFloatStateOf(settings.trackpadSensitivity) }
     var showToken by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
 
-    LaunchedEffect(settings.serverIp, settings.serverPort, settings.authToken, settings.useTls) {
+    LaunchedEffect(settings.serverIp, settings.serverPort, settings.authToken) {
         ipInput = settings.serverIp
         portInput = settings.serverPort.toString()
         tokenInput = settings.authToken
-        useTlsInput = settings.useTls
 
         val matchingProfile = settings.savedProfiles.firstOrNull {
             it.ip == settings.serverIp && it.port == settings.serverPort
@@ -144,21 +127,6 @@ fun MonitorScreen(
             },
             onDismiss = { showQrScanner = false }
         )
-    }
-
-    val statusColor = when (connectionStatus) {
-        ConnectionStatus.CONNECTED -> EmeraldOnline
-        ConnectionStatus.CONNECTING, ConnectionStatus.RECONNECTING -> AmberWarn
-        ConnectionStatus.AUTH_ERROR -> CoralDanger
-        ConnectionStatus.DISCONNECTED -> TextSecondary
-    }
-
-    val statusLabel = when (connectionStatus) {
-        ConnectionStatus.CONNECTED -> if (settings.useTls) "CONECTADO (TLS CIFRADO)" else "CONECTADO"
-        ConnectionStatus.CONNECTING -> "CONECTANDO..."
-        ConnectionStatus.RECONNECTING -> "RECONECTANDO..."
-        ConnectionStatus.AUTH_ERROR -> "NO AUTORIZADO (401)"
-        ConnectionStatus.DISCONNECTED -> "DESCONECTADO"
     }
 
     Column(
@@ -189,7 +157,7 @@ fun MonitorScreen(
                         tint = CyanAccent
                     )
                     Text(
-                        text = "Vinculación Rápida y Segura por QR",
+                        text = "Vinculación Rápida por QR",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -301,79 +269,6 @@ fun MonitorScreen(
             }
         }
 
-        // Estado de conexión WebSocket
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = SlateSurface),
-            border = BorderStroke(1.dp, statusColor.copy(alpha = 0.5f))
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(11.dp)
-                                .clip(CircleShape)
-                                .background(statusColor)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = statusLabel,
-                            color = statusColor,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    if (connectedHostname.isNotBlank()) {
-                        Text(
-                            text = connectedHostname,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = CyanAccent,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-
-                Text(
-                    text = statusDetail,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = TextSecondary
-                )
-
-                if (settings.certFingerprint.isNotBlank() && settings.useTls) {
-                    val fp = settings.certFingerprint
-                    val shortFp = if (fp.length >= 16) "${fp.take(8)}...${fp.takeLast(8)}" else fp
-                    Text(
-                        text = "Certificado SHA-256 fijado: $shortFp",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = EmeraldOnline
-                    )
-                }
-
-                FilledTonalButton(
-                    onClick = onVerifyHealth,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.NetworkCheck,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Probar /api/health")
-                }
-            }
-        }
-
         // Telemetría en Tiempo Real: CPU + RAM + Red
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -447,89 +342,7 @@ fun MonitorScreen(
             }
         }
 
-        // Seguridad e Integración con Android (Biometría + Botones Físicos de Volumen)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = SlateSurface),
-            border = BorderStroke(1.dp, SlateBorder)
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Security,
-                        contentDescription = null,
-                        tint = CyanAccent
-                    )
-                    Text(
-                        text = "Seguridad e Integración Android",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.Fingerprint,
-                                contentDescription = null,
-                                tint = CyanAccent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Bloqueo Biométrico (Huella / Rostro)",
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        Text(
-                            text = "Protege el acceso a la app y el apagado/reinicio del PC.",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TextSecondary
-                        )
-                    }
-                    Switch(
-                        checked = settings.biometricLockEnabled,
-                        onCheckedChange = onBiometricToggle
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Botones Físicos de Volumen -> PC",
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "Sube o baja el volumen de Windows con los botones laterales del celular.",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = TextSecondary
-                        )
-                    }
-                    Switch(
-                        checked = settings.hardwareVolumeControlEnabled,
-                        onCheckedChange = onHardwareVolumeToggle
-                    )
-                }
-            }
-        }
-
-        // Configuración Manual Avanzada (IP / Puerto / TLS / Sensibilidad)
+        // Configuración Manual LAN y Sensibilidad
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
@@ -541,7 +354,7 @@ fun MonitorScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Configuración Manual LAN y Sensibilidad",
+                    text = "Configuración LAN y Sensibilidad",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
@@ -607,33 +420,9 @@ fun MonitorScreen(
                     )
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Https,
-                            contentDescription = null,
-                            tint = if (useTlsInput) EmeraldOnline else TextSecondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Cifrado HTTPS / WSS (TLS)",
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Switch(
-                        checked = useTlsInput,
-                        onCheckedChange = { useTlsInput = it }
-                    )
-                }
-
                 OutlinedButton(
                     onClick = {
-                        onRequestManualApproval(ipInput, portInput, useTlsInput)
+                        onRequestManualApproval(ipInput, portInput, settings.useTls)
                     },
                     enabled = ipInput.isNotBlank() && !isPairing,
                     modifier = Modifier.fillMaxWidth(),
@@ -685,7 +474,7 @@ fun MonitorScreen(
                             ipInput,
                             portInput,
                             tokenInput,
-                            useTlsInput,
+                            settings.useTls,
                             sensitivityInput,
                             profileNameInput.takeIf { it.isNotBlank() }
                         )
@@ -701,7 +490,7 @@ fun MonitorScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Guardar Manualmente y Conectar",
+                        text = "Guardar y Conectar",
                         fontWeight = FontWeight.Bold
                     )
                 }

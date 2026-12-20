@@ -25,15 +25,6 @@ public sealed class BearerAuthMiddleware
             return;
         }
 
-        // Localhost-only MJPEG feed for OBS Studio / VLC / local browser
-        if (path.Equals("/camera.mjpg", StringComparison.OrdinalIgnoreCase) &&
-            context.Connection.RemoteIpAddress is { } remoteIp &&
-            System.Net.IPAddress.IsLoopback(remoteIp))
-        {
-            await _next(context);
-            return;
-        }
-
         bool requiresAuth = path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase)
                          || path.StartsWithSegments("/ws", StringComparison.OrdinalIgnoreCase);
 
